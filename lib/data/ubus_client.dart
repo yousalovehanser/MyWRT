@@ -204,8 +204,15 @@ class UbusClient {
         username: username,
         password: password,
       );
+      var lusionCompat = false;
       if (requireMaoFan) {
-        await candidate.verifyMaoFanInstalled();
+        try {
+          await candidate.verifyMaoFanInstalled();
+        } on UbusException catch (e) {
+          if (!isMissingObjectCode(e.code)) rethrow;
+          lusionCompat = await candidate.detectLusionTheme();
+          if (!lusionCompat) rethrow;
+        }
       }
       String boardSummary = '';
       try {
@@ -219,7 +226,9 @@ class UbusClient {
       sw.stop();
       return (
         ok: true,
-        message: 'uBus + MaoFan 验证成功$boardSummary (${sw.elapsedMilliseconds}ms)',
+        message: lusionCompat
+            ? 'uBus 验证成功（Lusion 兼容模式）$boardSummary (${sw.elapsedMilliseconds}ms)'
+            : 'uBus + MaoFan 验证成功$boardSummary (${sw.elapsedMilliseconds}ms)',
         latencyMs: sw.elapsedMilliseconds,
         client: candidate,
       );
