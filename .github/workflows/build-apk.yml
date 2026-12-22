@@ -36,8 +36,8 @@ jobs:
       - name: Analyze
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      - name: Build release APK
-        run: flutter build apk --release
+      - name: Build release APKs by ABI
+        run: flutter build apk --release --split-per-abi
 
       - name: Read version and generate Chinese release notes
         id: meta
@@ -46,16 +46,29 @@ jobs:
           TAG="v${VERSION}"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          APK="build/app/outputs/flutter-apk/app-release.apk"
-          SHA256=$(sha256sum "$APK" | awk '{print $1}')
-          SIZE=$(du -h "$APK" | awk '{print $1}')
+          mkdir -p dist
+          APKS=""
+          for ABI in arm64-v8a armeabi-v7a x86_64; do
+            SRC="build/app/outputs/flutter-apk/app-${ABI}-release.apk"
+            if [ -f "$SRC" ]; then
+              OUT="dist/MyWRT-Lusion-${VERSION}-${ABI}.apk"
+              cp "$SRC" "$OUT"
+              APKS="${APKS} ${OUT}"
+            fi
+          done
           {
             echo "## MyWRT Lusion 兼容版"
             echo ""
             echo "- 版本：\`${VERSION}\`"
             echo "- 构建提交：\`${GITHUB_SHA::7}\`"
-            echo "- APK 大小：${SIZE}"
-            echo "- SHA256：\`${SHA256}\`"
+            echo ""
+            echo "## 安装包（按 Android 架构）"
+            echo ""
+            echo "| 架构 | 适用设备 | 安装包 |"
+            echo "| --- | --- | --- |"
+            echo "| arm64-v8a | 绝大多数现代 64 位安卓手机（推荐） | \`MyWRT-Lusion-${VERSION}-arm64-v8a.apk\` |"
+            echo "| armeabi-v7a | 32 位老款安卓设备 | \`MyWRT-Lusion-${VERSION}-armeabi-v7a.apk\` |"
+            echo "| x86_64 | 模拟器 / x86 设备 | \`MyWRT-Lusion-${VERSION}-x86_64.apk\` |"
             echo ""
             echo "## 中文更新日志"
             echo ""
@@ -64,11 +77,12 @@ jobs:
             echo ""
             echo "## 安装说明"
             echo ""
-            echo "- 下载下方 APK 直接安装或覆盖安装。"
+            echo "- 根据手机 CPU 架构下载对应 APK 安装或覆盖安装，普通手机选 \`arm64-v8a\`。"
             echo "- 本版本兼容 \`luci-theme-lusion\` 主题路由器，未安装 MaoFan 插件时自动进入 Lusion 兼容模式。"
             echo "- 主题色：Lusion 预设 \`#5B7CFA\`。"
           } > release_notes.md
           cat release_notes.md
+          echo "apks=${APKS}" >> "$GITHUB_OUTPUT"
 
       - name: Publish rolling latest release
         env:
@@ -77,7 +91,7 @@ jobs:
           TAG="${{ steps.meta.outputs.tag }}"
           VERSION="${{ steps.meta.outputs.version }}"
           gh release delete "$TAG" --yes --cleanup-tag || true
-          gh release create "$TAG" build/app/outputs/flutter-apk/app-release.apk \
+          gh release create "$TAG" dist/*.apk \
             --title "MyWRT Lusion ${VERSION}" \
             --notes-file release_notes.md \
             --latest
