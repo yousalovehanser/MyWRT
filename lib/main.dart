@@ -548,7 +548,7 @@ class _RouterShellState extends State<RouterShell> {
       backgroundColor: ui.SurfaceLevel.page.colorOf(cs),
       topBackdrop: const TopThemeGradient(),
       headerListenable: store.appRevision,
-      headerBuilder: (_) => store.maofanMissing
+      headerBuilder: (_) => store.maofanMissing && !store.lusionCompat
           ? const MaofanMissingBanner(
               installCommand: MaofanReleaseInfo.defaultInstallCmd,
               directCommand: MaofanReleaseInfo.directInstallCmd,

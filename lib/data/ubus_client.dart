@@ -975,22 +975,93 @@ class UbusClient {
     }
   }
 
+  /// Detects whether the router is currently running `luci-theme-lusion`.
+  /// Checks `luci.main.mediaurlbase` first, then the theme's overview view.
+  Future<bool> detectLusionTheme() async {
+    try {
+      final res = await call('uci', 'get', {'config': 'luci'});
+      final main = asMap(asMap(res['values'])['main']);
+      final media = (asStr(main['mediaurlbase']) ?? '').toLowerCase();
+      if (media.contains('lusion')) return true;
+    } catch (_) {}
+    try {
+      final res = await call('file', 'read', {
+        'path': '/www/luci-static/resources/view/lusion/overview.js',
+      });
+      if ((asRawStr(res['data']) ?? '').isNotEmpty) return true;
+    } catch (_) {}
+    return false;
+  }
+
+  Future<String> _readRouterText(String path) async {
+    try {
+      final res = await call('file', 'read', {'path': path});
+      return (asRawStr(res['data']) ?? '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<String> _execLusionHelper(String path) async {
+    try {
+      final res = await call('file', 'exec', {
+        'command': path,
+        'params': const <String>[],
+      });
+      return (asStr(res['stdout']) ?? '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
   /// Builds a lightweight OpenWrt fallback snapshot from standard built-in uBus
-  /// services (`system.board`, `system.info`, `network.interface.dump`,
-  /// `network.wireless.status`) so routers without MaoFan can still connect
-  /// while showing the persistent MaoFan install prompt banner.
+  /// services so routers without MaoFan can still connect.
   Future<({SnapshotResponse snapshot, Map<String, dynamic> raw})>
-  fetchOpenWrtFallbackSnapshot() async {
+  fetchOpenWrtFallbackSnapshot() => _buildOpenWrtFallbackSnapshot(lusion: false);
+
+  /// Lusion-compatible snapshot built from the data sources `luci-theme-lusion`
+  /// already exposes (client-traffic, vantage wired, DHCP leases, lusion helpers).
+  Future<({SnapshotResponse snapshot, Map<String, dynamic> raw})>
+  fetchLusionFallbackSnapshot() => _buildOpenWrtFallbackSnapshot(lusion: true);
+
+  Future<({SnapshotResponse snapshot, Map<String, dynamic> raw})>
+  _buildOpenWrtFallbackSnapshot({required bool lusion}) async {
     Map<String, dynamic> board = const {};
     Map<String, dynamic> info = const {};
     Map<String, dynamic> ifaceDump = const {};
     Map<String, dynamic> wifiStatus = const {};
+    Map<String, dynamic> deviceStatus = const {};
+    Map<String, dynamic> trafficSnap = const {};
+    Map<String, dynamic> trafficSummary = const {};
+    Map<String, dynamic> leasesRaw = const {};
+    Map<String, dynamic> hostHints = const {};
+    Map<String, dynamic> wiredRaw = const {};
+    Map<String, dynamic> fwRaw = const {};
+    String procStat = '';
+    String cpuFreqRaw = '';
+    String conntrackMaxRaw = '';
+    String tempRaw = '';
+    String usbRaw = '';
 
     await Future.wait<void>([
       call('system', 'board').then((v) => board = v).catchError((_) => const <String, dynamic>{}),
       call('system', 'info').then((v) => info = v).catchError((_) => const <String, dynamic>{}),
       call('network.interface', 'dump').then((v) => ifaceDump = v).catchError((_) => const <String, dynamic>{}),
       call('network.wireless', 'status').then((v) => wifiStatus = v).catchError((_) => const <String, dynamic>{}),
+      if (lusion) ...[
+        call('network.device', 'status').then((v) => deviceStatus = v).catchError((_) => const <String, dynamic>{}),
+        call('luci.client-traffic', 'snapshot').then((v) => trafficSnap = v).catchError((_) => const <String, dynamic>{}),
+        call('luci.client-traffic', 'summary').then((v) => trafficSummary = v).catchError((_) => const <String, dynamic>{}),
+        call('luci-rpc', 'getDHCPLeases').then((v) => leasesRaw = v).catchError((_) => const <String, dynamic>{}),
+        call('luci-rpc', 'getHostHints').then((v) => hostHints = v).catchError((_) => const <String, dynamic>{}),
+        call('luci.vantage', 'wired').then((v) => wiredRaw = v).catchError((_) => const <String, dynamic>{}),
+        call('uci', 'get', {'config': 'firewall'}).then((v) => fwRaw = v).catchError((_) => const <String, dynamic>{}),
+        _readRouterText('/proc/stat').then((v) => procStat = v),
+        _readRouterText('/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq').then((v) => cpuFreqRaw = v),
+        _readRouterText('/proc/sys/net/netfilter/nf_conntrack_max').then((v) => conntrackMaxRaw = v),
+        _execLusionHelper('/usr/libexec/lusion-temp').then((v) => tempRaw = v),
+        _execLusionHelper('/usr/libexec/lusion-usb').then((v) => usbRaw = v),
+      ],
     ]);
 
     final releaseMap = asMap(board['release']);
@@ -1003,6 +1074,7 @@ class UbusClient {
         'OpenWrt';
     final uptime = asInt(info['uptime']) ?? 0;
     final memMap = asMap(info['memory']);
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
     final wans = <Map<String, dynamic>>[];
     for (final rawIface in asList(ifaceDump['interface'])) {
@@ -1079,7 +1151,309 @@ class UbusClient {
       }
     });
 
-    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (!lusion) {
+      final raw = <String, dynamic>{
+        'time': nowSec,
+        'uptime': uptime,
+        'board': {
+          'model': model,
+          'hostname': asStr(board['hostname']) ?? model,
+          'release': releaseDesc,
+        },
+        'wan': primaryWan,
+        'wans': wans,
+        'memory': memMap.isNotEmpty
+            ? memMap
+            : const {'total': 0, 'free': 0, 'available': 0},
+        'radios': radios,
+        'clients': const <dynamic>[],
+        'offline_clients': const <dynamic>[],
+        'ports': const <dynamic>[],
+        'usb_ports': const <dynamic>[],
+        'connections': const {'count': 0, 'max': 0},
+        'update': const {'enabled': false, 'version': ''},
+      };
+      return (snapshot: SnapshotResponse.fromJson(raw), raw: raw);
+    }
+
+    // ---- Lusion-enriched data ----
+    final wanDevices = <String>{};
+    for (final w in wans) {
+      for (final key in const ['device', 'phys_device']) {
+        final d = (w[key] ?? '').toString().toLowerCase();
+        if (d.isNotEmpty) wanDevices.add(d);
+      }
+    }
+    for (final rawIface in asList(ifaceDump['interface'])) {
+      final m = asMap(rawIface);
+      final name = (asStr(m['interface']) ?? '').toLowerCase();
+      if (!name.contains('wan')) continue;
+      for (final key in const ['l3_device', 'device']) {
+        final d = (asStr(m[key]) ?? '').toLowerCase();
+        if (d.isNotEmpty) wanDevices.add(d);
+      }
+    }
+
+    // Physical ports + WAN counters from network.device.status.
+    final portList = <Map<String, dynamic>>[];
+    final addrRx = <String, int>{};
+    deviceStatus.forEach((name, rawVal) {
+      final st = asMap(rawVal);
+      final lname = name.toLowerCase();
+      final isPon = lname.startsWith('pon');
+      final isPhys = RegExp(r'^(lan\d+|wan\d*|eth\d+|pon\d*|sfp\d+)$').hasMatch(lname);
+      if (!isPhys) return;
+      final isWan = lname.startsWith('wan') || isPon || wanDevices.contains(lname);
+      final speedRaw = asStr(st['speed']) ?? '';
+      final speedMatch = RegExp(r'^(\d+)').firstMatch(speedRaw);
+      final speed = speedMatch != null ? int.tryParse(speedMatch.group(1)!) : null;
+      var duplex = asStr(st['duplex']);
+      if (duplex == null && speedRaw.toUpperCase().endsWith('F')) duplex = 'full';
+      if (duplex == null && speedRaw.toUpperCase().endsWith('H')) duplex = 'half';
+      final carrier = st.containsKey('carrier') ? asBool(st['carrier']) : asBool(st['up']);
+      portList.add({
+        'name': name,
+        'label': name.toUpperCase(),
+        'role': isWan ? 'wan' : 'lan',
+        'media': isPon || lname.startsWith('sfp') ? 'sfp' : 'rj45',
+        'up': asBool(st['up']) && carrier,
+        'speed': ?speed,
+        'duplex': ?duplex,
+      });
+      if (isWan) {
+        final stats = asMap(st['statistics']);
+        final rx = asInt(stats['rx_bytes']);
+        final tx = asInt(stats['tx_bytes']);
+        if (rx != null) addrRx[name] = rx;
+        if (tx != null) addrRx['$name:tx'] = tx;
+      }
+    });
+    portList.sort((a, b) => (a['name'] as String).compareTo(b['name'] as String));
+
+    int? primaryRx;
+    int? primaryTx;
+    final primaryDev = (primaryWan['device'] ?? '').toString();
+    if (addrRx.containsKey(primaryDev)) {
+      primaryRx = addrRx[primaryDev];
+      primaryTx = addrRx['$primaryDev:tx'];
+    }
+    if (primaryRx == null) {
+      for (final entry in addrRx.entries) {
+        if (!entry.key.endsWith(':tx')) {
+          primaryRx = entry.value;
+          primaryTx = addrRx['${entry.key}:tx'];
+          break;
+        }
+      }
+    }
+
+    // USB ports from lusion-usb helper.
+    final usbPorts = <Map<String, dynamic>>[];
+    if (usbRaw.isNotEmpty) {
+      try {
+        final usbJson = asMap(jsonDecode(usbRaw));
+        for (final rawPort in asList(usbJson['ports'])) {
+          final p = asMap(rawPort);
+          final maxSpeed = asInt(p['maxSpeed']) ?? 0;
+          final devices = asList(p['devices']);
+          final productNames = devices
+              .map((d) => asStr(asMap(d)['product']) ?? asStr(asMap(d)['name']) ?? '')
+              .where((s) => s.isNotEmpty)
+              .join('、');
+          usbPorts.add({
+            'name': asStr(p['id']) ?? 'usb',
+            'label': asStr(p['name']) ?? 'USB',
+            'role': 'usb',
+            'media': 'usb',
+            'up': asBool(p['connected']),
+            if (maxSpeed > 0) 'speed': maxSpeed,
+            if (maxSpeed > 0) 'usb_gen': maxSpeed >= 10000
+                ? 'USB 10Gbps'
+                : (maxSpeed >= 5000
+                    ? 'USB 5Gbps'
+                    : (maxSpeed >= 480 ? 'USB 2.0' : 'USB 1.1')),
+            if (productNames.isNotEmpty) 'product': productNames,
+          });
+        }
+      } catch (_) {}
+    }
+
+    // CPU + temperatures from /proc/stat and lusion-temp.
+    Map<String, dynamic>? cpuTicks;
+    var cpuCores = 0;
+    for (final line in procStat.split('\n')) {
+      final t = line.trim();
+      if (!t.startsWith('cpu')) continue;
+      if (RegExp(r'^cpu\d+').hasMatch(t)) cpuCores++;
+      if (!t.startsWith('cpu ')) continue;
+      final parts = t.split(RegExp(r'\s+'));
+      final vals = parts
+          .skip(1)
+          .map(int.tryParse)
+          .whereType<int>()
+          .toList();
+      if (vals.length >= 4) {
+        final idle = vals[3] + (vals.length > 4 ? vals[4] : 0);
+        final total = vals.fold<int>(0, (a, b) => a + b);
+        cpuTicks = {'total': total, 'idle': idle};
+      }
+    }
+    final cpuFreqKhz = int.tryParse(cpuFreqRaw.trim());
+    double? cpuTemp;
+    final tempVal = double.tryParse(tempRaw.trim());
+    if (tempVal != null && tempVal > 0) {
+      cpuTemp = tempVal > 1000 ? tempVal / 1000.0 : tempVal;
+    }
+
+    // Clients from DHCP leases + host hints + vantage wired + client-traffic.
+    final leaseByMac = <String, Map<String, dynamic>>{};
+    for (final rawLease in asList(leasesRaw['dhcp_leases'])) {
+      final lease = asMap(rawLease);
+      final mac = (asStr(lease['macaddr']) ?? '').toLowerCase();
+      if (mac.isNotEmpty) leaseByMac[mac] = lease;
+    }
+    final ipByMac = <String, String>{};
+    final ipv6ByMac = <String, String>{};
+    hostHints.forEach((rawMac, rawHint) {
+      final mac = rawMac.toLowerCase();
+      final hint = asMap(rawHint);
+      for (final ip in asList(hint['ipaddrs'])) {
+        final s = ip.toString();
+        if (s.contains('.') && !ipByMac.containsKey(mac)) ipByMac[mac] = s;
+      }
+      for (final ip in asList(hint['ip6addrs'])) {
+        final s = ip.toString();
+        if (s.contains(':') && !s.startsWith('fe80') && !ipv6ByMac.containsKey(mac)) {
+          ipv6ByMac[mac] = s;
+        }
+      }
+    });
+    final wiredMacs = <String>{};
+    for (final rawHost in asList(wiredRaw['hosts'])) {
+      final mac = (asStr(asMap(rawHost)['mac']) ?? '').toLowerCase();
+      if (mac.isNotEmpty) wiredMacs.add(mac);
+    }
+    final trafficClients = <String, Map<String, dynamic>>{};
+    final addresses = asMap(trafficSnap['addresses']);
+    addresses.forEach((ip, rawEntries) {
+      final entries = asList(rawEntries);
+      if (entries.isEmpty) return;
+      final f = asMap(entries.first);
+      final mac = (asStr(f['client_mac']) ?? '').toLowerCase();
+      if (mac.isNotEmpty && !ipByMac.containsKey(mac)) ipByMac[mac] = ip;
+    });
+    asMap(trafficSnap['clients']).forEach((rawMac, rawMetric) {
+      final mac = rawMac.toLowerCase();
+      trafficClients[mac] = asMap(rawMetric);
+    });
+
+    final allMacs = <String>{
+      ...trafficClients.keys,
+      ...leaseByMac.keys,
+      ...ipByMac.keys,
+      ...wiredMacs,
+    }..removeWhere((m) => m.isEmpty);
+
+    final clientList = <Map<String, dynamic>>[];
+    final rates = <String, Map<String, dynamic>>{};
+    final totals = <String, Map<String, dynamic>>{};
+    final today = <String, Map<String, dynamic>>{};
+    double sumDown = 0;
+    double sumUp = 0;
+
+    for (final mac in allMacs) {
+      final lease = leaseByMac[mac] ?? const <String, dynamic>{};
+      final hint = asMap(hostHints[mac] ?? hostHints[mac.toUpperCase()]);
+      final metric = trafficClients[mac] ?? const <String, dynamic>{};
+      final ip = asStr(lease['ipaddr']) ??
+          (ipByMac[mac] ?? '');
+      final ipv6 = ipv6ByMac[mac];
+      final hostname = (asStr(lease['hostname']) ??
+              asStr(hint['name']) ??
+              '')
+          .trim();
+      final downBps = asDouble(metric['download_bytes_per_sec']) ?? 0;
+      final upBps = asDouble(metric['upload_bytes_per_sec']) ?? 0;
+      final totalDown = asInt(metric['total_download']) ?? 0;
+      final totalUp = asInt(metric['total_upload']) ?? 0;
+      sumDown += downBps;
+      sumUp += upBps;
+      if (downBps > 0 || upBps > 0) {
+        rates[mac] = {'rx': downBps, 'tx': upBps};
+      }
+      if (totalDown > 0 || totalUp > 0) {
+        final t = {'rx': totalDown, 'tx': totalUp};
+        totals[mac] = t;
+        today[mac] = t;
+      }
+      final expires = asInt(lease['expires']);
+      clientList.add({
+        'mac': mac,
+        'name': hostname.isNotEmpty ? hostname : (ip.isNotEmpty ? ip : mac),
+        'hostname': hostname.isNotEmpty ? hostname : mac,
+        'ip': ip.isNotEmpty ? ip : null,
+        'ipv6': ?ipv6,
+        'device': 'br-lan',
+        'state': 'REACHABLE',
+        'online': true,
+        'access': '有线',
+        'conns': asInt(metric['connections']) ?? 0,
+        'dhcp_expires': (expires != null && expires > 0) ? expires : null,
+      });
+    }
+    clientList.sort((a, b) {
+      final ca = a['conns'] as int? ?? 0;
+      final cb = b['conns'] as int? ?? 0;
+      return cb.compareTo(ca);
+    });
+
+    // Firewall feature summary from uci firewall defaults.
+    Map<String, dynamic> defaults = const {};
+    final fwValues = asMap(fwRaw['values']);
+    for (final v in fwValues.values) {
+      final vm = asMap(v);
+      if (asStr(vm['.type']) == 'defaults') {
+        defaults = vm;
+        break;
+      }
+    }
+    final flowOn = (asStr(defaults['flow_offloading']) ?? '0') == '1';
+    final flowHw = (asStr(defaults['flow_offloading_hw']) ?? '0') == '1';
+    final fullconeOn = (asStr(defaults['fullcone']) ?? '0') == '1';
+    final tcpCca = (asStr(defaults['tcpcca']) ?? 'cubic').toUpperCase();
+    final features = <String, dynamic>{
+      'offload': flowHw
+          ? {'enabled': true, 'label': '硬件流量卸载', 'mode': 'hw', 'hw_flows': true}
+          : (flowOn
+              ? {'enabled': true, 'label': '软件流量卸载', 'mode': 'sw'}
+              : {'enabled': false, 'label': '未开启加速'}),
+      'congestion': {
+        'enabled': true,
+        'label': tcpCca,
+        'mode': tcpCca.toLowerCase(),
+      },
+      'fullcone': {
+        'enabled': fullconeOn,
+        'label': 'FullCone NAT',
+      },
+    };
+
+    // Storage from system.info root (bytes -> frsize=1024 blocks).
+    final rootMap = asMap(info['root']);
+    final storage = rootMap.isNotEmpty
+        ? {
+            'btotal': (asInt(rootMap['total']) ?? 0) ~/ 1024,
+            'bavail': (asInt(rootMap['avail']) ?? 0) ~/ 1024,
+            'frsize': 1024,
+          }
+        : null;
+
+    final connTotal = asInt(trafficSummary['connections']) ??
+        asInt(trafficSnap['connections']) ??
+        0;
+    final connMax = int.tryParse(conntrackMaxRaw.trim()) ?? 0;
+    final trafficIntervalMs = asInt(trafficSnap['interval_ms']) ?? 3000;
+
     final raw = <String, dynamic>{
       'time': nowSec,
       'uptime': uptime,
@@ -1090,15 +1464,45 @@ class UbusClient {
       },
       'wan': primaryWan,
       'wans': wans,
+      if (primaryRx != null || primaryTx != null)
+        'counters': {
+          'rx': primaryRx ?? 0,
+          'tx': primaryTx ?? 0,
+        },
+      'latest_rate': {'rx': sumDown, 'tx': sumUp},
+      if (cpuTicks != null) 'cpu': cpuTicks,
+      if (cpuCores > 0) 'cpu_cores': cpuCores,
+      if (cpuFreqKhz != null && cpuFreqKhz > 0)
+        'cpu_freq_mhz': cpuFreqKhz ~/ 1000,
       'memory': memMap.isNotEmpty
           ? memMap
           : const {'total': 0, 'free': 0, 'available': 0},
+      if (storage != null) 'storage': storage,
+      'temperatures': {
+        if (cpuTemp != null) 'cpu': cpuTemp,
+      },
+      'features': features,
+      'connections': {'count': connTotal, 'max': connMax},
       'radios': radios,
-      'clients': const <dynamic>[],
+      'clients': clientList,
       'offline_clients': const <dynamic>[],
-      'ports': const <dynamic>[],
-      'usb_ports': const <dynamic>[],
-      'connections': const {'count': 0, 'max': 0},
+      'accounting': {
+        'available': true,
+        'source': 'lusion.client-traffic',
+        'period': '自本次启动',
+        'interval': trafficIntervalMs > 0 ? trafficIntervalMs ~/ 1000 : 3,
+        'updated': nowSec,
+        'rates': rates,
+        'totals': totals,
+        'today': today,
+      },
+      'collector': {
+        'running': asBool(trafficSnap['ready']),
+        'interval': trafficIntervalMs > 0 ? trafficIntervalMs ~/ 1000 : 3,
+        'updated': nowSec,
+      },
+      'ports': portList,
+      'usb_ports': usbPorts,
       'update': const {'enabled': false, 'version': ''},
     };
     return (snapshot: SnapshotResponse.fromJson(raw), raw: raw);

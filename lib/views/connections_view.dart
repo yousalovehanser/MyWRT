@@ -204,6 +204,143 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     final entries = data?.entries ?? const <ConnectionEntry>[];
     final isGraph = store.connViewMode == 'graph';
 
+    if (store.lusionCompat) {
+      final snap = store.snapshot;
+      final conns = snap?.connections;
+      final clients = (snap?.clients ?? const <ClientInfo>[])
+          .where((c) => c.conns > 0)
+          .toList()
+        ..sort((a, b) => b.conns.compareTo(a.conns));
+      return ListView(
+        padding: EdgeInsets.fromLTRB(16, topPad + 12, 16, 24),
+        children: [
+          DashboardCard(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 10,
+              children: [
+                Row(
+                  children: [
+                    ui.GlyphIcon(
+                      AppIcons.connections,
+                      size: 20,
+                      color: cs.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Lusion 兼容模式',
+                      style: ui.AppTextStyle.headline.of(context),
+                    ),
+                  ],
+                ),
+                Text(
+                  '已通过 Lusion 原生接口读取连接计数与客户端流量；逐条流向列表需要路由器安装 MaoFan 插件。',
+                  style: ui.AppTextStyle.caption1
+                      .of(context)
+                      .copyWith(color: cs.onSurfaceVariant),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      '当前连接数',
+                      style: ui.AppTextStyle.caption1
+                          .of(context)
+                          .copyWith(color: cs.onSurfaceVariant),
+                    ),
+                    Text(
+                      '${conns?.count ?? 0}${(conns?.max ?? 0) > 0 ? ' / ${conns!.max}' : ''}',
+                      style: ui.AppTextStyle.subheadline.of(
+                        context,
+                        emphasized: true,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '客户端连接数',
+            style: ui.AppTextStyle.subheadline.of(context, emphasized: true),
+          ),
+          const SizedBox(height: 8),
+          if (clients.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 24),
+              child: Text(
+                '暂无客户端连接数据',
+                textAlign: TextAlign.center,
+                style: ui.AppTextStyle.caption1
+                    .of(context)
+                    .copyWith(color: cs.onSurfaceVariant),
+              ),
+            )
+          else
+            ...clients.map((c) {
+              final rate = snap?.accounting.rates[c.mac.toLowerCase()];
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: DashboardCard(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: 3,
+                          children: [
+                            Text(
+                              c.name,
+                              style: ui.AppTextStyle.subheadline.of(
+                                context,
+                                emphasized: true,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            Text(
+                              '${c.ip ?? '--'} · ${c.conns} 个连接',
+                              style: ui.AppTextStyle.caption1
+                                  .of(context)
+                                  .copyWith(color: cs.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (rate != null)
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          spacing: 3,
+                          children: [
+                            Text(
+                              '↓ ${FormatUtils.formatRate(rate.rx)}',
+                              style: ui.AppTextStyle.caption1
+                                  .of(context)
+                                  .copyWith(color: cs.primary),
+                            ),
+                            Text(
+                              '↑ ${FormatUtils.formatRate(rate.tx)}',
+                              style: ui.AppTextStyle.caption1
+                                  .of(context)
+                                  .copyWith(color: cs.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+              );
+            }),
+        ],
+      );
+    }
+
     if (store.maofanMissing) {
       return Center(
         child: Padding(

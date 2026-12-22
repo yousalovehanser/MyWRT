@@ -602,7 +602,7 @@ class _PortsPageState extends State<PortsPage> with WidgetsBindingObserver {
                           emphasized: true,
                         ),
                       ),
-                      if (ethPorts.isEmpty && store.maofanMissing)
+                      if (ethPorts.isEmpty && store.maofanMissing && !store.lusionCompat)
                         Text(
                           '安装 MaoFan 插件后可获取完整物理端口与速率详情',
                           textAlign: TextAlign.center,

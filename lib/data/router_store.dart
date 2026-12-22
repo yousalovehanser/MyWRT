@@ -25,6 +25,7 @@ typedef ActionResult = ({bool ok, String message});
 
 /// FlClash-inspired palette presets matching Prism UI's HCT seed color engine.
 const themeSeedPresets = <(String name, int argb)>[
+  ('Lusion', 0xFF5B7CFA),
   ('蔚蓝', 0xFF2F6BFF),
   ('青碧', 0xFF0EA5E9),
   ('翡翠', 0xFF10B981),
@@ -60,14 +61,14 @@ class AppReleaseInfo {
 
 class RouterStore extends ChangeNotifier {
   static const String appProjectUrl =
-      'https://github.com/liuayueeryuan0313/MyWRT';
+      'https://github.com/yousalovehanser/MyWRT';
   static const String appReleasesUrl =
-      'https://github.com/liuayueeryuan0313/MyWRT/releases';
+      'https://github.com/yousalovehanser/MyWRT/releases';
   static const String appIssuesUrl =
-      'https://github.com/liuayueeryuan0313/MyWRT/issues';
-  static const String appDeveloperUrl = 'https://github.com/liuayueeryuan0313';
+      'https://github.com/yousalovehanser/MyWRT/issues';
+  static const String appDeveloperUrl = 'https://github.com/yousalovehanser';
   static const String appLatestReleaseApiUrl =
-      'https://api.github.com/repos/liuayueeryuan0313/MyWRT/releases/latest';
+      'https://api.github.com/repos/yousalovehanser/MyWRT/releases/latest';
 
   RouterStore({
     UbusClient? client,
@@ -179,7 +180,7 @@ class RouterStore extends ChangeNotifier {
   int refreshSeconds = 3;
 
   // Appearance (FlClash-inspired Prism UI settings)
-  int seedArgb = 0xFF2F6BFF;
+  int seedArgb = 0xFF5B7CFA;
   String themeModeKey = 'system'; // system | light | dark
   String colorStyleKey = 'vivid'; // vivid | soft | tinted | monochrome
   String glassQualityKey = 'standard'; // standard | ultra | off
@@ -265,6 +266,9 @@ class RouterStore extends ChangeNotifier {
   // MaoFan 1.2.0 online update & notices state
   String maofanInstalledVersion = '';
   bool maofanMissing = false;
+  /// True when the router runs `luci-theme-lusion` without MaoFan; data is
+  /// collected from Lusion's native uBus/helper interfaces instead.
+  bool lusionCompat = false;
   MaofanReleaseInfo? maofanLatestRelease;
   bool checkingMaofanUpdate = false;
   String? maofanUpdateCheckError;
@@ -592,7 +596,7 @@ class RouterStore extends ChangeNotifier {
         ? (secretFallback.isNotEmpty ? secretFallback : legacyPlainPassword)
         : '';
     refreshSeconds = prefs.getInt('refreshSeconds', fallback: 3).clamp(2, 15);
-    seedArgb = prefs.getInt('seedArgb', fallback: 0xFF2F6BFF).toUnsigned(32);
+    seedArgb = prefs.getInt('seedArgb', fallback: 0xFF5B7CFA).toUnsigned(32);
     themeModeKey = prefs.getString('themeMode', fallback: 'system');
     colorStyleKey = prefs.getString('colorStyle', fallback: 'vivid');
     glassQualityKey = prefs.getString('glassQuality', fallback: 'standard');
@@ -978,6 +982,7 @@ class RouterStore extends ChangeNotifier {
       // persistent red MaoFan install prompt banner at the top of the UI.
       late final ({SnapshotResponse snapshot, Map<String, dynamic> raw}) initSnap;
       var detectedMaofanMissing = false;
+      var detectedLusionCompat = false;
       try {
         initSnap = await candidate.fetchSnapshotWithRaw(includeHistory: true);
       } on UbusException catch (e) {
@@ -985,11 +990,20 @@ class RouterStore extends ChangeNotifier {
             e.message.contains('未找到接口对象 maofan') ||
             e.message.contains('MaoFan')) {
           detectedMaofanMissing = true;
-          AppLogger.instance.warn(
-            'RouterStore',
-            '未检测到 MaoFan 插件 (${e.code ?? 4})，进入 OpenWrt 基础模式并常驻安装提示',
-          );
-          initSnap = await candidate.fetchOpenWrtFallbackSnapshot();
+          detectedLusionCompat = await candidate.detectLusionTheme();
+          if (detectedLusionCompat) {
+            AppLogger.instance.info(
+              'RouterStore',
+              '未检测到 MaoFan 插件 (${e.code ?? 4})，检测到 Lusion 主题，启用 Lusion 兼容模式',
+            );
+            initSnap = await candidate.fetchLusionFallbackSnapshot();
+          } else {
+            AppLogger.instance.warn(
+              'RouterStore',
+              '未检测到 MaoFan 插件 (${e.code ?? 4})，进入 OpenWrt 基础模式并常驻安装提示',
+            );
+            initSnap = await candidate.fetchOpenWrtFallbackSnapshot();
+          }
         } else {
           await candidate.logout();
           rethrow;
@@ -1045,6 +1059,7 @@ class RouterStore extends ChangeNotifier {
       loggingIn = false;
       autoConnecting = false;
       maofanMissing = detectedMaofanMissing;
+      lusionCompat = detectedLusionCompat;
       lastError = null;
       _historyBootstrapped = false;
       rxSeries.clear();
@@ -1052,7 +1067,7 @@ class RouterStore extends ChangeNotifier {
       historyRevision++;
       _ingestSnapshot(initSnap.snapshot);
       lastUpdated = DateTime.now();
-      if (!detectedMaofanMissing) {
+      if (!detectedMaofanMissing || detectedLusionCompat) {
         unawaited(
           _persistSnapshotCache(
             initSnap.raw,
@@ -1073,13 +1088,15 @@ class RouterStore extends ChangeNotifier {
       unawaited(refreshApps());
       AppLogger.instance.info(
         'RouterStore',
-        '路由器连接成功：$normalizedHost (user=$cleanUser, maofan=${!detectedMaofanMissing})',
+        '路由器连接成功：$normalizedHost (user=$cleanUser, maofan=${!detectedMaofanMissing}, lusion=$detectedLusionCompat)',
       );
       return (
         ok: true,
-        message: detectedMaofanMissing
-            ? '已连接路由器（未检测到 MaoFan 插件）'
-            : '已连接路由器',
+        message: detectedLusionCompat
+            ? '已连接路由器（Lusion 兼容模式）'
+            : (detectedMaofanMissing
+                ? '已连接路由器（未检测到 MaoFan 插件）'
+                : '已连接路由器'),
       );
     } on UbusException catch (e) {
       AppLogger.instance.error(
@@ -1510,6 +1527,7 @@ class RouterStore extends ChangeNotifier {
 
   void _resetRuntimeSessionState({bool clearSelectedWan = false}) {
     snapshot = null;
+    lusionCompat = false;
     _clearClientItemsCache();
     connections = null;
     wifiConfigs = const [];
@@ -1610,11 +1628,11 @@ class RouterStore extends ChangeNotifier {
       _bumpSnapshot();
     }
     try {
-      final res = await activeClient.fetchSnapshotWithRaw(
-        includeHistory: includeHistory,
-      );
+      final res = lusionCompat
+          ? await activeClient.fetchLusionFallbackSnapshot()
+          : await activeClient.fetchSnapshotWithRaw(includeHistory: includeHistory);
       if (_disposed || gen != _sessionGen) return;
-      if (maofanMissing) {
+      if (maofanMissing && !lusionCompat) {
         maofanMissing = false;
         _bumpApp();
       }
@@ -1631,8 +1649,11 @@ class RouterStore extends ChangeNotifier {
           (e.message.contains('maofan') || e.message.contains('MaoFan'))) {
         final wasMissing = maofanMissing;
         maofanMissing = true;
+        lusionCompat = await activeClient.detectLusionTheme();
         try {
-          final fallback = await activeClient.fetchOpenWrtFallbackSnapshot();
+          final fallback = lusionCompat
+              ? await activeClient.fetchLusionFallbackSnapshot()
+              : await activeClient.fetchOpenWrtFallbackSnapshot();
           if (_disposed || gen != _sessionGen) return;
           _ingestSnapshot(fallback.snapshot);
           lastError = null;
@@ -1846,6 +1867,19 @@ class RouterStore extends ChangeNotifier {
     if (!loggedIn || autoConnecting || _pollingConnNow || _disposed) return;
     final gen = _sessionGen;
     final activeClient = _client;
+    if (lusionCompat) {
+      final snap = snapshot;
+      connections = ConnectionsResponse(
+        time: snap?.time ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000),
+        summary: ConnectionsSummary(
+          total: snap?.connections.count ?? 0,
+          max: snap?.connections.max ?? 0,
+          clientCount: snap?.clients.length ?? 0,
+        ),
+      );
+      _bumpConnections();
+      return;
+    }
     _pollingConnNow = true;
     if (showIndicator) _pushBusy(true);
     if (connections == null) {
