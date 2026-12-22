@@ -2389,6 +2389,22 @@ class RouterStore extends ChangeNotifier {
 
   Future<ActionResult> triggerNatTest() async {
     try {
+      if (lusionCompat) {
+        final type = await client.runLusionNatTest();
+        if (type.isEmpty) {
+          return (ok: false, message: 'Lusion NAT 检测失败：未获取到结果');
+        }
+        final res = await client.fetchLusionFallbackSnapshot();
+        if (_disposed) return (ok: false, message: '已取消');
+        _ingestSnapshot(res.snapshot);
+        lastError = null;
+        lastUpdated = DateTime.now();
+        _bumpSnapshot();
+        final label = FormatUtils.describeNat(
+          NatInfo(type: type),
+        ).label;
+        return (ok: true, message: 'NAT 检测完成：$label');
+      }
       final res = await client.startNatTest();
       if (res.started) {
         unawaited(refreshSnapshot());

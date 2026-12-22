@@ -118,6 +118,8 @@ class UbusClient {
   /// observed on this router, guarding against `rpcd-mod-iwinfo` SIGSEGV
   /// crashes on direct `ubus iwinfo.*` calls (MaoFan v1.2.0 Issue #11).
   bool detectedMldWifi = false;
+  String? _lusionNatType;
+  int _lusionNatUpdated = 0;
 
   bool _lastUciCommitTriggeredReload = false;
 
@@ -1023,6 +1025,54 @@ class UbusClient {
     }
   }
 
+  String _normalizeLusionNat(String raw) {
+    var type = raw.trim();
+    if (type.startsWith('{')) {
+      try {
+        type = asStr(asMap(jsonDecode(type))['type']) ?? '';
+      } catch (_) {}
+    }
+    type = type.replaceAll('"', '').split('\n').first.trim().toLowerCase();
+    const aliases = <String, String>{
+      'fullcone': 'full_cone',
+      'full_cone': 'full_cone',
+      'nat1': 'full_cone',
+      'cone': 'restricted',
+      'restricted': 'restricted',
+      'restricted_cone': 'restricted',
+      'nat2': 'restricted',
+      'portrestricted': 'port_restricted',
+      'port_restricted': 'port_restricted',
+      'port_restricted_cone': 'port_restricted',
+      'nat3': 'port_restricted',
+      'symmetric': 'symmetric',
+      'nat4': 'symmetric',
+      'open': 'open',
+      'open_internet': 'open',
+      'blocked': 'blocked',
+      'udp_blocked': 'udp_blocked',
+    };
+    return aliases[type] ?? (type == 'unknown' ? '' : type);
+  }
+
+  Future<String> _probeLusionNat({bool force = false}) async {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final cached = _lusionNatType;
+    if (!force && cached != null && cached.isNotEmpty && now - _lusionNatUpdated < 600) {
+      return cached;
+    }
+    final raw = await _execLusionHelper('/usr/libexec/lusion-nat');
+    final normalized = _normalizeLusionNat(raw);
+    if (normalized.isNotEmpty) {
+      _lusionNatType = normalized;
+      _lusionNatUpdated = now;
+    }
+    return normalized;
+  }
+
+  /// Runs Lusion's native STUN NAT probe (bypassing MaoFan's `nat_start`).
+  Future<String> runLusionNatTest() => _probeLusionNat(force: true);
+
   /// Builds a lightweight OpenWrt fallback snapshot from standard built-in uBus
   /// services so routers without MaoFan can still connect.
   Future<({SnapshotResponse snapshot, Map<String, dynamic> raw})>
@@ -1462,6 +1512,7 @@ class UbusClient {
         0;
     final connMax = int.tryParse(conntrackMaxRaw.trim()) ?? 0;
     final trafficIntervalMs = asInt(trafficSnap['interval_ms']) ?? 3000;
+    final lusionNatType = await _probeLusionNat();
 
     final raw = <String, dynamic>{
       'time': nowSec,
@@ -1512,6 +1563,13 @@ class UbusClient {
       },
       'ports': portList,
       'usb_ports': usbPorts,
+      if (lusionNatType.isNotEmpty)
+        'nat': {
+          'type': lusionNatType,
+          'updated': nowSec,
+          'detail': 'Lusion NAT 检测',
+        },
+      'nat_running': false,
       'update': const {'enabled': false, 'version': ''},
     };
     return (snapshot: SnapshotResponse.fromJson(raw), raw: raw);
