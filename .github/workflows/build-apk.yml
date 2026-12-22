@@ -1,16 +1,24 @@
-name: Build Android APK
+name: Build and Publish APK
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mywrt-latest-release
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-java@v4
         with:
@@ -31,8 +39,45 @@ jobs:
       - name: Build release APK
         run: flutter build apk --release
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: MyWRT-lusion-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+      - name: Read version and generate Chinese release notes
+        id: meta
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          SHA256=$(sha256sum "$APK" | awk '{print $1}')
+          SIZE=$(du -h "$APK" | awk '{print $1}')
+          {
+            echo "## MyWRT Lusion 兼容版"
+            echo ""
+            echo "- 版本：\`${VERSION}\`"
+            echo "- 构建提交：\`${GITHUB_SHA::7}\`"
+            echo "- APK 大小：${SIZE}"
+            echo "- SHA256：\`${SHA256}\`"
+            echo ""
+            echo "## 中文更新日志"
+            echo ""
+            git log -n 12 --pretty=format:'- %s（%ad）' --date=format:'%Y-%m-%d'
+            echo ""
+            echo ""
+            echo "## 安装说明"
+            echo ""
+            echo "- 下载下方 APK 直接安装或覆盖安装。"
+            echo "- 本版本兼容 \`luci-theme-lusion\` 主题路由器，未安装 MaoFan 插件时自动进入 Lusion 兼容模式。"
+            echo "- 主题色：Lusion 预设 \`#5B7CFA\`。"
+          } > release_notes.md
+          cat release_notes.md
+
+      - name: Publish rolling latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" build/app/outputs/flutter-apk/app-release.apk \
+            --title "MyWRT Lusion ${VERSION}" \
+            --notes-file release_notes.md \
+            --latest
