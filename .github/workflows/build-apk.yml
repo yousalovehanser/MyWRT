@@ -36,7 +36,26 @@ jobs:
       - name: Analyze
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
+      - name: Prepare release signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::缺少 Android 发布签名 Secrets，已停止构建"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/mywrt-release.p12"
+          chmod 600 "$RUNNER_TEMP/mywrt-release.p12"
+
       - name: Build release APKs by ABI
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/mywrt-release.p12
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: flutter build apk --release --split-per-abi
 
       - name: Read version and generate Chinese release notes
@@ -77,7 +96,9 @@ jobs:
             echo ""
             echo "## 安装说明"
             echo ""
-            echo "- 根据手机 CPU 架构下载对应 APK 安装或覆盖安装，普通手机选 \`arm64-v8a\`。"
+            echo "- 首次从旧版升级时，如果提示签名不一致，请先卸载旧 App 再安装本包（会清除 App 本地数据）。"
+            echo "- 本版起使用固定发布签名，后续版本可直接覆盖升级，不再出现签名不一致。"
+            echo "- 根据手机 CPU 架构下载对应 APK，普通手机选 \`arm64-v8a\`。"
             echo "- 本版本兼容 \`luci-theme-lusion\` 主题路由器，未安装 MaoFan 插件时自动进入 Lusion 兼容模式。"
             echo "- 主题色：Lusion 预设 \`#5B7CFA\`。"
           } > release_notes.md
