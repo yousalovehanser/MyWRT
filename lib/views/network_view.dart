@@ -1151,6 +1151,8 @@ class _InterfacesPageState extends State<InterfacesPage>
             itemBuilder: (context, index) {
               final iface = items[index];
               final busy = _busyKey == iface.name;
+              final isPrimaryUplink = store.isPrimaryUplink(iface);
+              final isDefaultRoute = iface.up && iface.hasDefaultRoute;
               return DashboardCard(
                 padding: const EdgeInsets.all(18),
                 onPressed: () => _openEditor(iface),
@@ -1161,21 +1163,33 @@ class _InterfacesPageState extends State<InterfacesPage>
                     Row(
                       children: [
                         Expanded(
-                          child: Row(
+                          child: Wrap(
                             spacing: 8,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
-                              Flexible(
-                                child: Text(
-                                  iface.name.toUpperCase(),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: ui.AppTextStyle.headline.of(context),
-                                ),
+                              Text(
+                                iface.name.toUpperCase(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: ui.AppTextStyle.headline.of(context),
                               ),
                               StatusPill(
                                 label: iface.proto.toUpperCase(),
                                 tone: StatusTone.info,
                               ),
+                              if (isPrimaryUplink)
+                                const StatusPill(
+                                  label: '上行链路',
+                                  tone: StatusTone.info,
+                                  compact: true,
+                                ),
+                              if (isDefaultRoute)
+                                const StatusPill(
+                                  label: '默认路由',
+                                  tone: StatusTone.success,
+                                  compact: true,
+                                ),
                               if (iface.isDynamic && iface.uci == null)
                                 const StatusPill(
                                   label: '动态',

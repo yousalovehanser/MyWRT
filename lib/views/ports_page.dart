@@ -623,6 +623,12 @@ class _PortsPageState extends State<PortsPage> with WidgetsBindingObserver {
                     final directClients = (snap?.clients ?? const <ClientInfo>[])
                         .where((c) => !c.isWifi && c.device == port.name)
                         .toList();
+                    final uplinkNames = store.portUplinkLabels(port.name);
+                    final isUplinkPort = port.up &&
+                        (port.isUplink ||
+                            store.uplinkPortNames.contains(
+                              port.name.toLowerCase(),
+                            ));
                     return _EthernetPortDetailCard(
                       port: port,
                       deviceStatus: dev,
@@ -633,6 +639,10 @@ class _PortsPageState extends State<PortsPage> with WidgetsBindingObserver {
                         devs,
                         snap,
                       ),
+                      isUplink: isUplinkPort,
+                      uplinkLabel: uplinkNames.isEmpty
+                          ? null
+                          : uplinkNames.join(' / '),
                       hasBoundInterface: _hasBoundInterface(port, ifaces, devs),
                       directClients: directClients,
                       selected: _selectedPortKey == key,
@@ -975,6 +985,8 @@ class _EthernetPortDetailCard extends StatelessWidget {
     required this.deviceStatus,
     required this.rate,
     required this.bindingLabel,
+    this.isUplink = false,
+    this.uplinkLabel,
     required this.hasBoundInterface,
     required this.directClients,
     required this.selected,
@@ -987,6 +999,8 @@ class _EthernetPortDetailCard extends StatelessWidget {
   final NetworkDeviceStatus? deviceStatus;
   final ({double rx, double tx})? rate;
   final String bindingLabel;
+  final bool isUplink;
+  final String? uplinkLabel;
   final bool hasBoundInterface;
   final List<ClientInfo> directClients;
   final bool selected;
@@ -1052,16 +1066,16 @@ class _EthernetPortDetailCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     spacing: 3,
                     children: [
-                      Row(
+                      Wrap(
                         spacing: 6,
+                        runSpacing: 3,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Flexible(
-                            child: Text(
-                              port.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: ui.AppTextStyle.headline.of(context),
-                            ),
+                          Text(
+                            port.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: ui.AppTextStyle.headline.of(context),
                           ),
                           StatusPill(
                             label: isSfp ? 'SFP+' : (port.isWan ? 'WAN' : 'LAN'),
@@ -1070,6 +1084,12 @@ class _EthernetPortDetailCard extends StatelessWidget {
                                 : StatusTone.muted,
                             compact: true,
                           ),
+                          if (isUplink)
+                            const StatusPill(
+                              label: '上行链路',
+                              tone: StatusTone.success,
+                              compact: true,
+                            ),
                         ],
                       ),
                       Text(
@@ -1186,6 +1206,15 @@ class _EthernetPortDetailCard extends StatelessWidget {
                           ],
                           const ui.Divider(height: 1),
                           KeyValueRow(label: '逻辑归属', value: bindingLabel),
+                          if (isUplink) ...[
+                            const ui.Divider(height: 1),
+                            KeyValueRow(
+                              label: '链路角色',
+                              value: uplinkLabel != null
+                                  ? '上行链路 · 默认路由（$uplinkLabel）'
+                                  : '上行链路 · 默认路由',
+                            ),
+                          ],
                           if (stats != null) ...[
                             const ui.Divider(height: 1),
                             KeyValueRow(

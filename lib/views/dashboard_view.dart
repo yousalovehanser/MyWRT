@@ -1532,6 +1532,25 @@ class _DashboardViewState extends State<DashboardView> {
       detailRows.add(row);
     }
 
+    final isDefaultRoute =
+        wan?.isDefaultRoute == true || snap.wan.isDefaultRoute == true;
+    final isBypass = wan?.bypass == true || snap.wan.bypass == true;
+    final shellLabel = wan?.label ?? wan?.name ?? snap.wan.name;
+    final roleTags = <String>[
+      if (isBypass) '旁路由上联',
+      if (isDefaultRoute && (wan?.up ?? snap.wan.up)) '默认路由',
+      if (isDefaultRoute && (wan?.up ?? snap.wan.up)) '上行链路',
+    ];
+    if (isDefaultRoute) {
+      addDetailRow(
+        KeyValueRow(
+          label: '链路角色',
+          value: roleTags.isNotEmpty ? roleTags.join(' · ') : '默认路由',
+        ),
+        divider: false,
+      );
+    }
+
     if (ip != null) {
       addDetailRow(
         KeyValueRow(
@@ -1615,7 +1634,12 @@ class _DashboardViewState extends State<DashboardView> {
           children: [
             CardSectionTitle(
               title: '上网与接口',
-              subtitle: '${wan?.name ?? snap.wan.name} · $proto',
+              subtitle: [
+                shellLabel,
+                if (isDefaultRoute) '默认路由',
+                if (isDefaultRoute && (wan?.up ?? snap.wan.up)) '上行链路',
+                proto,
+              ].join(' · '),
               glyph: AppIcons.globe,
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,

@@ -19,6 +19,7 @@ import 'ubus_homeproxy_ext.dart';
 import 'ubus_openwrt_ext.dart';
 import 'ubus_passwall_ext.dart';
 import 'ubus_prism_ext.dart';
+import 'uplink_detect.dart';
 
 export 'homeproxy_models.dart';
 export 'passwall_models.dart';
@@ -562,6 +563,30 @@ class RouterStore extends ChangeNotifier {
     }
     return s.wans.first;
   }
+
+  /// Logical interfaces that currently hold an IPv4/IPv6 default route.
+  List<NetworkInterfaceDetail> get uplinkInterfaces =>
+      interfaces.where((i) => i.isUplink).toList();
+
+  /// Whether [iface] is the main uplink (IPv4 default route preferred).
+  bool isPrimaryUplink(NetworkInterfaceDetail iface) {
+    if (!iface.isUplink) return false;
+    final links = uplinkInterfaces;
+    if (links.isEmpty) return false;
+    final v4 = links.where((i) => i.hasDefaultRoute4).toList();
+    final primary = v4.isNotEmpty ? v4.first : links.first;
+    return primary.name == iface.name;
+  }
+
+  /// Physical ports currently carrying the default route ("上行链路").
+  Set<String> get uplinkPortNames =>
+      computeUplinkPortNames(interfaces: interfaces, devices: deviceStatuses);
+
+  List<String> portUplinkLabels(String portName) => uplinkLabelsForPort(
+    portName: portName,
+    interfaces: interfaces,
+    devices: deviceStatuses,
+  );
 
   double get effectiveCpuPercent {
     final s = snapshot;

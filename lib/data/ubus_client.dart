@@ -10,6 +10,7 @@ import 'json_offload.dart';
 import 'models.dart';
 import 'security_utils.dart';
 import 'ubus_openclash_ext.dart';
+import 'uplink_detect.dart';
 import 'ssh_service.dart';
 
 class UbusException implements Exception {
@@ -1144,15 +1145,31 @@ class UbusClient {
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
     final wans = <Map<String, dynamic>>[];
+    final allIfaces = <Map<String, dynamic>>[];
     for (final rawIface in asList(ifaceDump['interface'])) {
       final m = asMap(rawIface);
       final name = asStr(m['interface']) ?? '';
-      if (name.isEmpty || name == 'loopback' || name == 'lan') continue;
-      if (!name.toLowerCase().contains('wan') &&
-          asStr(m['proto']) != 'pppoe' &&
-          asStr(m['proto']) != 'dhcp') {
-        continue;
-      }
+      if (name.isEmpty || name == 'loopback') continue;
+      final lname = name.toLowerCase();
+      final proto = asStr(m['proto']) ?? '';
+      final up = asBool(m['up']);
+      final hasRoute4 = rawMapHasDefaultRoute4(m);
+      final hasRoute6 = rawMapHasDefaultRoute6(m);
+      final hasDefRoute = hasRoute4 || hasRoute6;
+      final isUp = up;
+      final isLan = lname == 'lan' || lname == 'lan6';
+      final isWanName = lname == 'wan' ||
+          lname.startsWith('wan6') ||
+          RegExp(r'^wan\d+(_\d+)?$').hasMatch(lname);
+      allIfaces.add({
+        'name': name,
+        'up': isUp,
+        'proto': proto,
+        'has_route4': hasRoute4,
+        'has_route6': hasRoute6,
+        'is_lan': isLan,
+      });
+      if (!isWanName && proto != 'pppoe' && !hasDefRoute) continue;
       final ipv4List = asList(m['ipv4-address']);
       final firstIp = ipv4List.isNotEmpty
           ? asStr(asMap(ipv4List.first)['address'])
@@ -1191,13 +1208,25 @@ class UbusClient {
           if (nh != null && nh != '::') gw6 ??= nh;
         }
       }
+      // A LAN interface that owns the default route is a bypass / single-arm
+      // uplink (e.g. LAN -> main router), not a stale WAN interface.
+      final isLanUplink = hasDefRoute && !isWanName;
+      final label = isLanUplink
+          ? '${name.toUpperCase()} 上联'
+          : name.toUpperCase();
+      final dev = asStr(m['l3_device']) ?? asStr(m['device']) ?? name;
+      final physDev = asStr(m['device']);
       wans.add({
         'name': name,
-        'label': name.toUpperCase(),
-        'role': 'wan',
-        'up': asBool(m['up']),
-        'device': asStr(m['l3_device']) ?? asStr(m['device']) ?? name,
-        'proto': asStr(m['proto']) ?? '',
+        'label': label,
+        'role': isLanUplink ? 'lan' : 'wan',
+        'bypass': isLanUplink,
+        'is_default_route': hasDefRoute,
+        'up': up,
+        'device': dev,
+        'phys_device': ?(physDev != null && physDev != dev ? physDev : null),
+        'proto': proto,
+        'metric': asInt(m['metric']),
         'uptime': asInt(m['uptime']) ?? 0,
         'ip': ?firstIp,
         'gateway': ?gw,
@@ -1206,19 +1235,56 @@ class UbusClient {
         'ipv6': ?ipv6Addr,
         'ipv6_addr': ?ipv6Addr,
         'ipv6_prefix': ?ipv6Prefix,
+        '_has_route4': hasRoute4,
+        '_has_route6': hasRoute6,
       });
     }
 
-    final primaryWan = wans.isNotEmpty
-        ? wans.firstWhere(
-            (w) => w['up'] == true,
-            orElse: () => wans.first,
-          )
-        : <String, dynamic>{
-            'name': 'wan',
-            'role': 'wan',
-            'up': false,
-          };
+    // On a bypass router the firmware often leaves a stale `wan`/`pon`
+    // interface (down, carrier off) while the real upstream is `lan`.
+    // Drop inactive leftovers whenever a live LAN uplink is detected.
+    final hasLiveLanUplink = wans.any(
+      (w) => w['up'] == true && w['role'] == 'lan',
+    );
+    if (hasLiveLanUplink) {
+      wans.removeWhere((w) => w['up'] != true);
+    }
+    int wanPriority(Map<String, dynamic> w) {
+      final up = w['up'] == true ? 0 : 10;
+      final has4 = w['_has_route4'] == true ? 0 : 1;
+      final has6 = w['_has_route6'] == true ? 0 : 1;
+      final role = w['role'] == 'wan' ? 0 : 1;
+      return up * 100 + has4 * 20 + has6 * 5 + role;
+    }
+    wans.sort((a, b) => wanPriority(a).compareTo(wanPriority(b)));
+    for (final w in wans) {
+      w.remove('_has_route4');
+      w.remove('_has_route6');
+    }
+
+    Map<String, dynamic> primaryWan;
+    if (wans.isNotEmpty) {
+      primaryWan = wans.firstWhere(
+        (w) => w['up'] == true,
+        orElse: () => wans.first,
+      );
+    } else {
+      final lanIface = allIfaces.firstWhere(
+        (i) => i['is_lan'] == true,
+        orElse: () => const <String, dynamic>{},
+      );
+      final fallbackName = (asStr(lanIface['name']) ?? '').isNotEmpty
+          ? asStr(lanIface['name'])!
+          : 'lan';
+      primaryWan = <String, dynamic>{
+        'name': fallbackName,
+        'label': fallbackName.toUpperCase(),
+        'role': 'lan',
+        'bypass': true,
+        'is_default_route': false,
+        'up': false,
+      };
+    }
 
     final radios = <Map<String, dynamic>>[];
     wifiStatus.forEach((radioName, radioVal) {
@@ -1273,24 +1339,54 @@ class UbusClient {
     }
 
     // ---- Lusion-enriched data ----
-    final wanDevices = <String>{};
+    // Physical ports that currently carry the default route (uplink). This
+    // mirrors Lusion's "上行链路" marker: bridge uplinks resolve to active
+    // bridge members, PPPoE resolves to its parent physical port.
+    final uplinkPorts = <String>{};
+    final physPortPattern = RegExp(r'^(lan\d+|wan\d*|eth\d+|pon\d*|sfp\d+)$');
+    void markUplinkPhysical(String rawDev) {
+      final dev = rawDev.trim();
+      if (dev.isEmpty) return;
+      final key = dev.toLowerCase();
+      Map<String, dynamic> st = asMap(deviceStatus[dev]);
+      if (st.isEmpty) st = asMap(deviceStatus[key]);
+      final members = asList(st['bridge-members'])
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      if (members.isNotEmpty) {
+        final active = members.where((m) {
+          final ms = asMap(deviceStatus[m]).isNotEmpty
+              ? asMap(deviceStatus[m])
+              : asMap(deviceStatus[m.toLowerCase()]);
+          if (ms.isEmpty) return false;
+          final carrier = ms.containsKey('carrier')
+              ? asBool(ms['carrier'])
+              : asBool(ms['up']);
+          return asBool(ms['up']) && carrier;
+        }).toList();
+        for (final m in (active.isNotEmpty ? active : members)) {
+          uplinkPorts.add(m.toLowerCase());
+        }
+        return;
+      }
+      if (physPortPattern.hasMatch(key)) uplinkPorts.add(key);
+    }
     for (final w in wans) {
+      if (w['up'] != true || w['is_default_route'] != true) continue;
       for (final key in const ['device', 'phys_device']) {
-        final d = (w[key] ?? '').toString().toLowerCase();
-        if (d.isNotEmpty) wanDevices.add(d);
+        markUplinkPhysical((w[key] ?? '').toString());
       }
     }
     for (final rawIface in asList(ifaceDump['interface'])) {
       final m = asMap(rawIface);
-      final name = (asStr(m['interface']) ?? '').toLowerCase();
-      if (!name.contains('wan')) continue;
+      if (!asBool(m['up']) || !rawMapHasDefaultRoute(m)) continue;
       for (final key in const ['l3_device', 'device']) {
-        final d = (asStr(m[key]) ?? '').toLowerCase();
-        if (d.isNotEmpty) wanDevices.add(d);
+        markUplinkPhysical((asStr(m[key]) ?? '').toString());
       }
     }
 
-    // Physical ports + WAN counters from network.device.status.
+    // Physical ports + uplink counters from network.device.status.
     final portList = <Map<String, dynamic>>[];
     final addrRx = <String, int>{};
     deviceStatus.forEach((name, rawVal) {
@@ -1299,7 +1395,9 @@ class UbusClient {
       final isPon = lname.startsWith('pon');
       final isPhys = RegExp(r'^(lan\d+|wan\d*|eth\d+|pon\d*|sfp\d+)$').hasMatch(lname);
       if (!isPhys) return;
-      final isWan = lname.startsWith('wan') || isPon || wanDevices.contains(lname);
+      final isUplink = uplinkPorts.contains(lname);
+      final isWan = lname.startsWith('wan') ||
+          (isPon && isUplink && primaryWan['role'] == 'wan');
       final speedRaw = asStr(st['speed']) ?? '';
       final speedMatch = RegExp(r'^(\d+)').firstMatch(speedRaw);
       final speed = speedMatch != null ? int.tryParse(speedMatch.group(1)!) : null;
@@ -1315,8 +1413,9 @@ class UbusClient {
         'up': asBool(st['up']) && carrier,
         'speed': ?speed,
         'duplex': ?duplex,
+        'uplink': isUplink,
       });
-      if (isWan) {
+      if (isUplink || isWan) {
         final stats = asMap(st['statistics']);
         final rx = asInt(stats['rx_bytes']);
         final tx = asInt(stats['tx_bytes']);

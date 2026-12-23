@@ -39,6 +39,9 @@ jobs:
       - name: Test Prism service cards
         run: flutter test test/prism_services_test.dart
 
+      - name: Test uplink detection
+        run: flutter test test/uplink_detect_test.dart
+
       - name: Prepare release signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

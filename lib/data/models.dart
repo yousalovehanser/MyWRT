@@ -140,6 +140,7 @@ class WanItem {
   final String label;
   final String role;
   final bool bypass;
+  final bool isDefaultRoute;
   final bool up;
   final String? device;
   final String? physDevice;
@@ -163,6 +164,7 @@ class WanItem {
     required this.label,
     required this.role,
     required this.bypass,
+    this.isDefaultRoute = false,
     required this.up,
     this.device,
     this.physDevice,
@@ -192,6 +194,7 @@ class WanItem {
       label: asStr(json['label']) ?? name.toUpperCase(),
       role: asStr(json['role']) ?? 'wan',
       bypass: asBool(json['bypass']),
+      isDefaultRoute: asBool(json['is_default_route']),
       up: asBool(json['up']),
       device: asStr(json['device']),
       physDevice: asStr(json['phys_device']),
@@ -217,6 +220,7 @@ class WanSummary {
   final String name;
   final String role;
   final bool bypass;
+  final bool isDefaultRoute;
   final bool up;
   final String? device;
   final String? proto;
@@ -236,6 +240,7 @@ class WanSummary {
     required this.name,
     required this.role,
     required this.bypass,
+    this.isDefaultRoute = false,
     required this.up,
     this.device,
     this.proto,
@@ -256,6 +261,7 @@ class WanSummary {
     name: asStr(json['name']) ?? 'wan',
     role: asStr(json['role']) ?? 'wan',
     bypass: asBool(json['bypass']),
+    isDefaultRoute: asBool(json['is_default_route']),
     up: asBool(json['up']),
     device: asStr(json['device']),
     proto: asStr(json['proto']),
@@ -705,6 +711,7 @@ class PortInfo {
   final String? duplex;
   final String? usbGen;
   final String? product;
+  final bool isUplink;
 
   const PortInfo({
     required this.name,
@@ -716,6 +723,7 @@ class PortInfo {
     this.duplex,
     this.usbGen,
     this.product,
+    this.isUplink = false,
   });
 
   bool get isUsb => role == 'usb' || media == 'usb';
@@ -731,6 +739,7 @@ class PortInfo {
     duplex: asStr(json['duplex']),
     usbGen: asStr(json['usb_gen']),
     product: asStr(json['product']),
+    isUplink: asBool(json['uplink']),
   );
 }
 
@@ -1872,6 +1881,8 @@ class NetworkInterfaceDetail {
   final List<String> ipv6Prefixes;
   final String? gateway;
   final String? gateway6;
+  final bool hasDefaultRoute4;
+  final bool hasDefaultRoute6;
   final List<String> dns;
   final InterfaceUciConfig? uci;
   final NetworkDeviceStats? stats;
@@ -1893,12 +1904,17 @@ class NetworkInterfaceDetail {
     this.ipv6Prefixes = const [],
     this.gateway,
     this.gateway6,
+    this.hasDefaultRoute4 = false,
+    this.hasDefaultRoute6 = false,
     this.dns = const [],
     this.uci,
     this.stats,
     this.macAddr,
     this.mtu,
   });
+
+  bool get hasDefaultRoute => hasDefaultRoute4 || hasDefaultRoute6;
+  bool get isUplink => up && hasDefaultRoute;
 
   NetworkInterfaceDetail copyWith({
     InterfaceUciConfig? uci,
@@ -1920,6 +1936,8 @@ class NetworkInterfaceDetail {
     ipv6Prefixes: ipv6Prefixes,
     gateway: gateway,
     gateway6: gateway6,
+    hasDefaultRoute4: hasDefaultRoute4,
+    hasDefaultRoute6: hasDefaultRoute6,
     dns: dns,
     uci: uci ?? this.uci,
     stats: stats ?? this.stats,
@@ -1955,16 +1973,20 @@ class NetworkInterfaceDetail {
     }
     String? gw;
     String? gw6;
+    var hasRoute4 = false;
+    var hasRoute6 = false;
     for (final r in asList(json['route'])) {
       final m = asMap(r);
       final target = asStr(m['target']);
       final mask = asInt(m['mask']);
       if (target == '0.0.0.0' && (mask ?? -1) == 0) {
+        hasRoute4 = true;
         final nh = asStr(m['nexthop']);
         if (nh != null && nh != '0.0.0.0') {
           gw ??= nh;
         }
       } else if (target == '::' && (mask ?? 0) == 0) {
+        hasRoute6 = true;
         final nh = asStr(m['nexthop']);
         if (nh != null && nh != '::') {
           gw6 ??= nh;
@@ -1986,6 +2008,8 @@ class NetworkInterfaceDetail {
       ipv6Prefixes: prefixes,
       gateway: gw,
       gateway6: gw6,
+      hasDefaultRoute4: hasRoute4,
+      hasDefaultRoute6: hasRoute6,
       dns: asList(json['dns-server'])
           .map((e) => e.toString())
           .where((e) => e.isNotEmpty)
