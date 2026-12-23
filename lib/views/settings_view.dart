@@ -745,66 +745,6 @@ class AboutPage extends StatelessWidget {
               _buildUpdateCard(context),
               const SizedBox(height: 12),
 
-              // 2. 项目主页、反馈（Issues）、开发者主页
-              DashboardCard(
-                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
-                child: Column(
-                  children: [
-                    _SettingsNavRow(
-                      glyph: AppIcons.globe,
-                      title: '项目主页',
-                      subtitle: 'GitHub 开源仓库与版本发布',
-                      trailingText: 'GitHub',
-                      onTap: () => unawaited(
-                        _openExternalLink(
-                          context,
-                          store,
-                          RouterStore.appProjectUrl,
-                          label: '项目主页链接',
-                        ),
-                      ),
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 16),
-                      child: ui.Divider(height: 1),
-                    ),
-                    _SettingsNavRow(
-                      glyph: AppIcons.logs,
-                      title: '反馈（Issues）',
-                      subtitle: '提交问题反馈、兼容报告与功能建议',
-                      trailingText: 'Issues',
-                      onTap: () => unawaited(
-                        _openExternalLink(
-                          context,
-                          store,
-                          RouterStore.appIssuesUrl,
-                          label: 'Issues 反馈链接',
-                        ),
-                      ),
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 16),
-                      child: ui.Divider(height: 1),
-                    ),
-                    _SettingsNavRow(
-                      glyph: AppIcons.link,
-                      title: '开发者主页',
-                      subtitle: '访问作者 GitHub 主页了解更多项目',
-                      trailingText: '@liuayueeryuan0313',
-                      onTap: () => unawaited(
-                        _openExternalLink(
-                          context,
-                          store,
-                          RouterStore.appDeveloperUrl,
-                          label: '开发者主页链接',
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-
               // 3. 第三方库声明
               DashboardCard(
                 padding: const EdgeInsets.all(18),
