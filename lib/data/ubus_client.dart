@@ -7,6 +7,7 @@ import 'app_logger.dart';
 import 'demo_router_backend.dart';
 import 'format_utils.dart';
 import 'json_offload.dart';
+import 'lusion_compat.dart';
 import 'models.dart';
 import 'security_utils.dart';
 import 'ubus_openclash_ext.dart';
@@ -121,6 +122,9 @@ class UbusClient {
   bool detectedMldWifi = false;
   String? _lusionNatType;
   int _lusionNatUpdated = 0;
+  String _lusionLatencyGw = '';
+  double? _lusionLatencyMs;
+  int _lusionLatencyAt = 0;
 
   bool _lastUciCommitTriggeredReload = false;
 
@@ -1022,16 +1026,47 @@ class UbusClient {
     }
   }
 
-  Future<String> _execLusionHelper(String path) async {
+  Future<String> _execLusionHelper(
+    String path, {
+    List<String> params = const <String>[],
+  }) async {
     try {
       final res = await call('file', 'exec', {
         'command': path,
-        'params': const <String>[],
+        'params': params,
       });
       return (asStr(res['stdout']) ?? '').trim();
     } catch (_) {
       return '';
     }
+  }
+
+  /// Reads the WAN gateway RTT via Lusion's helper, reusing a recent result
+  /// because the helper runs two ping packets synchronously.
+  Future<double?> _probeLusionLatency(String gateway, {bool force = false}) async {
+    final gw = gateway.trim();
+    if (gw.isEmpty) return null;
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    if (!force &&
+        _lusionLatencyGw == gw &&
+        _lusionLatencyAt > 0 &&
+        now - _lusionLatencyAt < 30) {
+      return _lusionLatencyMs;
+    }
+    final raw = await _execLusionHelper(
+      '/usr/libexec/lusion-latency',
+      params: [gw],
+    );
+    double? parsed;
+    final first = raw.split('\n').first.trim();
+    if (first.isNotEmpty) {
+      final match = RegExp(r'-?[0-9]+(?:\.[0-9]+)?').firstMatch(first);
+      if (match != null) parsed = double.tryParse(match.group(0)!);
+    }
+    _lusionLatencyMs = parsed;
+    _lusionLatencyAt = now;
+    _lusionLatencyGw = gw;
+    return parsed;
   }
 
   String _normalizeLusionNat(String raw) {
@@ -1110,6 +1145,8 @@ class UbusClient {
     String conntrackMaxRaw = '';
     String tempRaw = '';
     String usbRaw = '';
+    String lusionClientsRaw = '';
+    String lusionDeviceNamesRaw = '';
 
     await Future.wait<void>([
       call('system', 'board').then((v) => board = v).catchError((_) => const <String, dynamic>{}),
@@ -1129,6 +1166,8 @@ class UbusClient {
         _readRouterText('/proc/sys/net/netfilter/nf_conntrack_max').then((v) => conntrackMaxRaw = v),
         _execLusionHelper('/usr/libexec/lusion-temp').then((v) => tempRaw = v),
         _execLusionHelper('/usr/libexec/lusion-usb').then((v) => usbRaw = v),
+        _execLusionHelper('/usr/libexec/lusion-clients').then((v) => lusionClientsRaw = v),
+        _execLusionHelper('/usr/libexec/lusion-device-names').then((v) => lusionDeviceNamesRaw = v),
       ],
     ]);
 
@@ -1500,7 +1539,15 @@ class UbusClient {
       cpuTemp = tempVal > 1000 ? tempVal / 1000.0 : tempVal;
     }
 
-    // Clients from DHCP leases + host hints + vantage wired + client-traffic.
+    // Clients from Lusion client map + DHCP leases + host hints + vantage wired
+    // + client-traffic. Lusion provides wired port/Wi-Fi association, fresh
+    // online state, neighbour state, transition timestamps and device remarks.
+    final lusionClientMeta = lusionClientsRaw.isNotEmpty
+        ? parseLusionClients(lusionClientsRaw)
+        : null;
+    final lusionDeviceNames = lusionDeviceNamesRaw.isNotEmpty
+        ? parseLusionDeviceNames(lusionDeviceNamesRaw)
+        : const <String, String>{};
     final leaseByMac = <String, Map<String, dynamic>>{};
     for (final rawLease in asList(leasesRaw['dhcp_leases'])) {
       final lease = asMap(rawLease);
@@ -1542,26 +1589,81 @@ class UbusClient {
       trafficClients[mac] = asMap(rawMetric);
     });
 
+    // Older/smaller builds may not ship `luci.client-traffic`; Lusion still
+    // exposes a conntrack-based per-IP fallback helper.
+    var trafficSource = 'luci.client-traffic';
+    var usedLusionTrafficHelper = false;
+    final hasTrafficSnapshot =
+        asMap(trafficSnap['clients']).isNotEmpty ||
+        asMap(trafficSnap['addresses']).isNotEmpty;
+    if (!hasTrafficSnapshot) {
+      final helperRaw = await _execLusionHelper(
+        '/usr/libexec/lusion-client-traffic',
+      );
+      if (helperRaw.isNotEmpty) {
+        try {
+          final helperJson = asMap(jsonDecode(helperRaw));
+          final ips = asMap(helperJson['ips']);
+          if (asBool(helperJson['available']) && ips.isNotEmpty) {
+            final ipToMac = <String, String>{};
+            ipByMac.forEach((mac, ip) {
+              if (ip.isNotEmpty) ipToMac[ip] = mac;
+            });
+            leaseByMac.forEach((mac, lease) {
+              final ip = asStr(lease['ipaddr']) ?? '';
+              if (ip.isNotEmpty) ipToMac[ip] = mac;
+            });
+            ips.forEach((ip, rawMetric) {
+              final mac = ipToMac[ip];
+              if (mac == null || mac.isEmpty) return;
+              if (!trafficClients.containsKey(mac)) {
+                trafficClients[mac] = asMap(rawMetric);
+              }
+            });
+            trafficSource = 'lusion-client-traffic';
+            usedLusionTrafficHelper = true;
+          }
+        } catch (_) {}
+      }
+    }
+
+    // Count associated Wi-Fi stations per radio for the radio cards.
+    if (lusionClientMeta != null && radios.isNotEmpty) {
+      for (final station in lusionClientMeta.stations.values) {
+        for (final radio in radios) {
+          if ((radio['device']?.toString().toLowerCase() ?? '') ==
+              station.toLowerCase()) {
+            radio['clients'] = (asInt(radio['clients']) ?? 0) + 1;
+            break;
+          }
+        }
+      }
+    }
+
     final allMacs = <String>{
       ...trafficClients.keys,
       ...leaseByMac.keys,
       ...ipByMac.keys,
       ...wiredMacs,
+      if (lusionClientMeta != null && lusionClientMeta.hasOnlineSet)
+        ...lusionClientMeta.online,
+      if (lusionClientMeta != null) ...lusionClientMeta.stations.keys,
     }..removeWhere((m) => m.isEmpty);
 
     final clientList = <Map<String, dynamic>>[];
+    final offlineList = <Map<String, dynamic>>[];
     final rates = <String, Map<String, dynamic>>{};
     final totals = <String, Map<String, dynamic>>{};
     final today = <String, Map<String, dynamic>>{};
     double sumDown = 0;
     double sumUp = 0;
+    final hasLusionOnlineSet = lusionClientMeta?.hasOnlineSet == true;
 
     for (final mac in allMacs) {
       final lease = leaseByMac[mac] ?? const <String, dynamic>{};
       final hint = asMap(hostHints[mac] ?? hostHints[mac.toUpperCase()]);
       final metric = trafficClients[mac] ?? const <String, dynamic>{};
-      final ip = asStr(lease['ipaddr']) ??
-          (ipByMac[mac] ?? '');
+      final ip = asStr(lease['ipaddr']) ?? (ipByMac[mac] ?? '');
       final ipv6 = ipv6ByMac[mac];
       final hostname = (asStr(lease['hostname']) ??
               asStr(hint['name']) ??
@@ -1581,25 +1683,73 @@ class UbusClient {
         totals[mac] = t;
         today[mac] = t;
       }
+
+      final lusionPort = lusionClientMeta?.ports[mac];
+      final lusionStation = lusionClientMeta?.stations[mac];
+      final isWifi = lusionStation != null && lusionStation.isNotEmpty;
+      final online = hasLusionOnlineSet
+          ? lusionClientMeta!.online.contains(mac)
+          : true;
+      final alias = lusionDeviceNames[mac.toUpperCase()] ?? '';
+      final displayName = alias.isNotEmpty
+          ? alias
+          : (hostname.isNotEmpty ? hostname : (ip.isNotEmpty ? ip : mac));
+      final device = isWifi
+          ? lusionStation
+          : (lusionPort ?? (wiredMacs.contains(mac) ? 'lan' : 'br-lan'));
+      final state = lusionClientMeta?.neigh[mac] ??
+          (online ? 'REACHABLE' : 'STALE');
+      final presence = lusionClientMeta?.presence[mac];
+      final lastSeen = presence != null
+          ? (online ? presence['online_at'] : presence['offline_at'])
+          : null;
+      Map<String, dynamic>? wireless;
+      if (isWifi) {
+        for (final radio in radios) {
+          if ((radio['device']?.toString().toLowerCase() ?? '') ==
+              lusionStation.toLowerCase()) {
+            wireless = {
+              'device': lusionStation,
+              'band': radio['band'] ?? 'Wi-Fi',
+              if ((radio['ssid']?.toString() ?? '').isNotEmpty)
+                'ssid': radio['ssid'],
+            };
+            break;
+          }
+        }
+      }
       final expires = asInt(lease['expires']);
-      clientList.add({
+      final client = <String, dynamic>{
         'mac': mac,
-        'name': hostname.isNotEmpty ? hostname : (ip.isNotEmpty ? ip : mac),
+        'name': displayName,
+        if (alias.isNotEmpty) 'custom_name': alias,
         'hostname': hostname.isNotEmpty ? hostname : mac,
         'ip': ip.isNotEmpty ? ip : null,
         'ipv6': ?ipv6,
-        'device': 'br-lan',
-        'state': 'REACHABLE',
-        'online': true,
-        'access': '有线',
+        'device': device,
+        'state': state,
+        'online': online,
+        if (lastSeen != null && lastSeen > 0) 'last_seen': lastSeen,
+        'access': isWifi ? 'Wi-Fi' : '有线',
         'conns': asInt(metric['connections']) ?? 0,
+        if (wireless != null) 'wireless': wireless,
         'dhcp_expires': (expires != null && expires > 0) ? expires : null,
-      });
+      };
+      if (online) {
+        clientList.add(client);
+      } else {
+        offlineList.add(client);
+      }
     }
     clientList.sort((a, b) {
       final ca = a['conns'] as int? ?? 0;
       final cb = b['conns'] as int? ?? 0;
       return cb.compareTo(ca);
+    });
+    offlineList.sort((a, b) {
+      final ta = a['last_seen'] as int? ?? 0;
+      final tb = b['last_seen'] as int? ?? 0;
+      return tb.compareTo(ta);
     });
 
     // Firewall feature summary from uci firewall defaults.
@@ -1649,6 +1799,11 @@ class UbusClient {
     final connMax = int.tryParse(conntrackMaxRaw.trim()) ?? 0;
     final trafficIntervalMs = asInt(trafficSnap['interval_ms']) ?? 3000;
     final lusionNatType = await _probeLusionNat();
+    final lusionGateway = (asStr(primaryWan['gateway']) ?? '').trim();
+    if (lusionGateway.isNotEmpty) {
+      final latency = await _probeLusionLatency(lusionGateway);
+      if (latency != null) primaryWan['gateway_latency_ms'] = latency;
+    }
 
     final raw = <String, dynamic>{
       'time': nowSec,
@@ -1681,10 +1836,10 @@ class UbusClient {
       'connections': {'count': connTotal, 'max': connMax},
       'radios': radios,
       'clients': clientList,
-      'offline_clients': const <dynamic>[],
+      'offline_clients': offlineList,
       'accounting': {
-        'available': true,
-        'source': 'lusion.client-traffic',
+        'available': trafficSnap.isNotEmpty || usedLusionTrafficHelper,
+        'source': trafficSource,
         'period': '自本次启动',
         'interval': trafficIntervalMs > 0 ? trafficIntervalMs ~/ 1000 : 3,
         'updated': nowSec,
@@ -1693,7 +1848,7 @@ class UbusClient {
         'today': today,
       },
       'collector': {
-        'running': asBool(trafficSnap['ready']),
+        'running': asBool(trafficSnap['ready']) || usedLusionTrafficHelper,
         'interval': trafficIntervalMs > 0 ? trafficIntervalMs ~/ 1000 : 3,
         'updated': nowSec,
       },
@@ -1996,6 +2151,39 @@ class UbusClient {
       'access': cleanAccess,
     });
     return (ok: asBool(res['ok']), error: asStr(res['error']));
+  }
+
+  /// Saves/clears a client remark through Lusion's `lusion-device-names`
+  /// helper. Lusion has no icon/access-policy field, so callers only pass
+  /// the remark name here.
+  Future<({bool ok, String? error})> saveLusionDeviceName(
+    String mac,
+    String name,
+  ) async {
+    final trimmed = name.trim();
+    final args = trimmed.isEmpty
+        ? <String>['del', mac]
+        : <String>['set', mac, encodeLusionDeviceNameToken(trimmed)];
+    try {
+      final res = await call('file', 'exec', {
+        'command': '/usr/libexec/lusion-device-names',
+        'params': args,
+      });
+      final code = asInt(res['code']) ?? 0;
+      if (code == 0) return (ok: true, error: null);
+      final err = (asStr(res['stderr']) ?? '').trim();
+      if (err == 'invalid name') {
+        return (ok: false, error: '设备备注名过长或包含不支持的字符');
+      }
+      return (
+        ok: false,
+        error: err.isNotEmpty ? err : '保存设备备注失败（$code）',
+      );
+    } on UbusException catch (e) {
+      return (ok: false, error: e.message);
+    } catch (e) {
+      return (ok: false, error: e.toString());
+    }
   }
 
   Future<StaticIpResponse> getStaticIp(String mac) async {

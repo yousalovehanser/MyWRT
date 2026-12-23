@@ -1122,6 +1122,18 @@ class _ClientDetailSheetState extends State<_ClientDetailSheet> {
   }
 
   Future<void> _loadStaticIp() async {
+    if (widget.store.lusionCompat) {
+      if (mounted) {
+        setState(() {
+          _staticIp = const StaticIpResponse(
+            ok: false,
+            error: 'Lusion 主题暂未提供静态 IP 接口',
+          );
+          _loadingStatic = false;
+        });
+      }
+      return;
+    }
     try {
       final res = await widget.store.loadStaticIp(widget.item.client.mac);
       if (!mounted) return;
@@ -1365,33 +1377,42 @@ class _ClientDetailSheetState extends State<_ClientDetailSheet> {
                       controller: _nameCtrl,
                       decoration: const ui.InputDecoration(hintText: '留空恢复默认主机名'),
                     ),
-                    const SheetFieldLabel('接入方式'),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final (k, label) in FormatUtils.deviceAccessChoices)
-                          ui.Chip(
-                            label: label,
-                            selected: _selectedAccess == k,
-                            onPressed: () =>
-                                setState(() => _selectedAccess = k),
-                          ),
-                      ],
-                    ),
-                    const SheetFieldLabel('设备图标'),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final (k, label) in FormatUtils.deviceIconChoices)
-                          ui.Chip(
-                            label: label,
-                            selected: _selectedIcon == k,
-                            onPressed: () => setState(() => _selectedIcon = k),
-                          ),
-                      ],
-                    ),
+                    if (widget.store.lusionCompat)
+                      Text(
+                        'Lusion 兼容模式仅支持保存设备备注，设备图标与接入方式暂未提供接口。',
+                        style: ui.AppTextStyle.caption1
+                            .of(context)
+                            .copyWith(color: cs.onSurfaceVariant),
+                      )
+                    else ...[
+                      const SheetFieldLabel('接入方式'),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final (k, label) in FormatUtils.deviceAccessChoices)
+                            ui.Chip(
+                              label: label,
+                              selected: _selectedAccess == k,
+                              onPressed: () =>
+                                  setState(() => _selectedAccess = k),
+                            ),
+                        ],
+                      ),
+                      const SheetFieldLabel('设备图标'),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final (k, label) in FormatUtils.deviceIconChoices)
+                            ui.Chip(
+                              label: label,
+                              selected: _selectedIcon == k,
+                              onPressed: () => setState(() => _selectedIcon = k),
+                            ),
+                        ],
+                      ),
+                    ],
                     ui.FilledButton(
                       onPressed: _saving ? null : _saveMeta,
                       child: Text(_saving ? '保存中…' : '保存'),
@@ -1543,11 +1564,13 @@ class _ClientDetailSheetState extends State<_ClientDetailSheet> {
                             ),
                           ),
                           Text(
-                            _loadingStatic
-                                ? '读取中…'
-                                : (_staticIp?.binding.bound == true
-                                      ? _staticIp!.binding.ip
-                                      : '动态 DHCP'),
+                            widget.store.lusionCompat
+                                ? 'Lusion 主题暂未提供静态 IP 接口'
+                                : (_loadingStatic
+                                      ? '读取中…'
+                                      : (_staticIp?.binding.bound == true
+                                            ? _staticIp!.binding.ip
+                                            : '动态 DHCP')),
                             style: ui.AppTextStyle.caption1
                                 .of(context)
                                 .toTabular
@@ -1556,18 +1579,19 @@ class _ClientDetailSheetState extends State<_ClientDetailSheet> {
                         ],
                       ),
                     ),
-                    ui.TonalButton(
-                      label: _editingStatic ? '收起' : '配置',
-                      size: ui.TonalButtonSize.compact,
-                      onPressed: _loadingStatic
-                          ? null
-                          : () => setState(
-                              () => _editingStatic = !_editingStatic,
-                            ),
-                    ),
+                    if (!widget.store.lusionCompat)
+                      ui.TonalButton(
+                        label: _editingStatic ? '收起' : '配置',
+                        size: ui.TonalButtonSize.compact,
+                        onPressed: _loadingStatic
+                            ? null
+                            : () => setState(
+                                () => _editingStatic = !_editingStatic,
+                              ),
+                      ),
                   ],
                 ),
-                if (_editingStatic)
+                if (_editingStatic && !widget.store.lusionCompat)
                   ui.FilledInputTheme(
                     borderRadius: ui.AppRadius.all(14),
                     child: Column(

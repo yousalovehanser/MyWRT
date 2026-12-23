@@ -42,6 +42,11 @@ jobs:
       - name: Test uplink detection
         run: flutter test test/uplink_detect_test.dart
 
+      - name: Test Lusion compatibility helpers
+        run: |
+          flutter test test/lusion_compat_test.dart
+          flutter test test/lusion_snapshot_test.dart
+
       - name: Prepare release signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

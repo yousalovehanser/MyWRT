@@ -2567,6 +2567,14 @@ class RouterStore extends ChangeNotifier {
     required String icon,
     String access = 'auto',
   }) async {
+    if (lusionCompat) {
+      final res = await client.saveLusionDeviceName(mac, name);
+      if (res.ok) {
+        await refreshSnapshot();
+        return (ok: true, message: '已保存设备备注');
+      }
+      return (ok: false, message: res.error ?? '保存失败');
+    }
     try {
       final res = await client.saveDevice(
         mac: mac,
@@ -2585,6 +2593,12 @@ class RouterStore extends ChangeNotifier {
   }
 
   Future<StaticIpResponse> loadStaticIp(String mac) async {
+    if (lusionCompat) {
+      return const StaticIpResponse(
+        ok: false,
+        error: 'Lusion 主题暂未提供静态 IP 接口',
+      );
+    }
     try {
       return await client.getStaticIp(mac);
     } catch (e) {
@@ -2609,6 +2623,12 @@ class RouterStore extends ChangeNotifier {
     String dnsMode = 'inherit',
     String dns = '',
   }) async {
+    if (lusionCompat) {
+      return (
+        ok: false,
+        message: 'Lusion 主题暂未提供静态 IP 接口，已记录待补充',
+      );
+    }
     try {
       final res = await client.saveStaticIp(
         mac: mac,
@@ -2653,6 +2673,14 @@ class RouterStore extends ChangeNotifier {
     try {
       await client.wakeOnLan(c.mac);
       return (ok: true, message: '已发送唤醒包至 ${c.name}');
+    } on UbusException catch (e) {
+      if (lusionCompat && UbusClient.isMissingObjectCode(e.code)) {
+        return (
+          ok: false,
+          message: 'Lusion 主题暂未提供网络唤醒接口（luci.wolultra），已记录待补充',
+        );
+      }
+      return (ok: false, message: '唤醒失败：$e');
     } catch (e) {
       return (ok: false, message: '唤醒失败：$e');
     }

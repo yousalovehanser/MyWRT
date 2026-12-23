@@ -235,7 +235,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                   ],
                 ),
                 Text(
-                  '已通过 Lusion 原生接口读取连接计数与客户端流量；逐条流向列表需要路由器安装 MaoFan 插件。',
+                  '已通过 Lusion 原生接口读取连接计数与客户端流量；Lusion 主题当前未提供逐条连接与流向图接口，已记录待补充。',
                   style: ui.AppTextStyle.caption1
                       .of(context)
                       .copyWith(color: cs.onSurfaceVariant),
