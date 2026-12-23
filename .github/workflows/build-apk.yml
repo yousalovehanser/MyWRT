@@ -36,6 +36,9 @@ jobs:
       - name: Analyze
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
+      - name: Test Prism service cards
+        run: flutter test test/prism_services_test.dart
+
       - name: Prepare release signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -91,7 +94,12 @@ jobs:
             echo ""
             echo "## 中文更新日志"
             echo ""
-            git log -n 12 --pretty=format:'- %s（%ad）' --date=format:'%Y-%m-%d'
+            PREV_TAG=$(git tag --sort=-creatordate | grep -vxF "$TAG" | head -n 1 || true)
+            if [ -n "$PREV_TAG" ]; then
+              git log "${PREV_TAG}..HEAD" --pretty=format:'- %s（%ad）' --date=format:'%Y-%m-%d'
+            else
+              git log -n 1 --pretty=format:'- %s（%ad）' --date=format:'%Y-%m-%d'
+            fi
             echo ""
             echo ""
             echo "## 安装说明"

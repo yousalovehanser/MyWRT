@@ -155,6 +155,8 @@ class DemoRouterBackend {
       'openclash': {'enabled': true, 'running': true, 'start': 99},
       'passwall': {'enabled': true, 'running': true, 'start': 99},
       'homeproxy': {'enabled': true, 'running': true, 'start': 99},
+      'prism-rs': {'enabled': true, 'running': true, 'start': 97},
+      'prism-rs-lite': {'enabled': true, 'running': true, 'start': 96},
       'maofan-collector': {'enabled': true, 'running': true, 'start': 95},
       'miniupnpd': {'enabled': true, 'running': true, 'start': 94},
       'samba4': {'enabled': true, 'running': true, 'start': 60},
@@ -676,6 +678,39 @@ class DemoRouterBackend {
           'sort': '1',
         },
       },
+      'prism_rs': {
+        'config': {
+          '.type': 'main',
+          'enabled': '1',
+          'mode': 'rule',
+          'core_mode': 'github',
+          'storage_dir': '/etc/prism-rs',
+          'tun_device': 'prism0',
+          'tun_stack': 'system',
+          'tun_mtu': '1500',
+          'mixed_port': '7890',
+          'dns_port': '1053',
+          'ctrl_port': '9090',
+          'routing_mark': '1639',
+          'active_profile': '/etc/prism-rs/profiles/default.yaml',
+        },
+      },
+      'prism_rs_lite': {
+        'settings': {
+          '.type': 'settings',
+          'enabled': '1',
+          'interval': '48',
+          'target_host': '192.168.2.11',
+          'target_port': '80',
+          'target_dir': '/etc/prism-rs/speedtest',
+          'timeout': '25',
+          'ban_enabled': '0',
+          'skip_enabled': '1',
+          'skip_val': '900',
+          'skip_unit': 'kb',
+          'skip_sec': '5',
+        },
+      },
       'samba4': {
         'cfg01a111': {
           '.type': 'samba',
@@ -766,6 +801,8 @@ class DemoRouterBackend {
     _files = {
       '/etc/openclash/openclash_version': 'v0.46.086-beta\n',
       '/usr/share/openclash/res/openclash_version': 'v0.46.086-beta\n',
+      '/usr/share/prism-rs/version': '2.0.0-r104\n',
+      '/usr/share/prism-rs-lite/version': '1.0.0-r27\n',
       '/etc/openclash/config/MyWRT-Main.yaml': '''mixed-port: 7893
 allow-lan: true
 mode: rule
@@ -3782,20 +3819,34 @@ start_service() { config_foreach setup_cron schedule; }
         case 'restart':
         case 'reload':
           entry['running'] = true;
+          if (name == 'prism-rs' || name == 'prism-rs-lite') {
+            entry['enabled'] = true;
+          }
           if (name == 'openclash') {
             _uci['openclash']?['config']?['enable'] = '1';
           } else if (name == 'passwall') {
             _uci['passwall']?['global']?['enabled'] = '1';
+          } else if (name == 'prism-rs') {
+            _uci['prism_rs']?['config']?['enabled'] = '1';
+          } else if (name == 'prism-rs-lite') {
+            _uci['prism_rs_lite']?['settings']?['enabled'] = '1';
           } else if (name == 'autoreboot') {
             _syncAutorebootCrontab();
           }
           break;
         case 'stop':
           entry['running'] = false;
+          if (name == 'prism-rs' || name == 'prism-rs-lite') {
+            entry['enabled'] = false;
+          }
           if (name == 'openclash') {
             _uci['openclash']?['config']?['enable'] = '0';
           } else if (name == 'passwall') {
             _uci['passwall']?['global']?['enabled'] = '0';
+          } else if (name == 'prism-rs') {
+            _uci['prism_rs']?['config']?['enabled'] = '0';
+          } else if (name == 'prism-rs-lite') {
+            _uci['prism_rs_lite']?['settings']?['enabled'] = '0';
           } else if (name == 'autoreboot') {
             _syncAutorebootCrontab(clearOnly: true);
           }

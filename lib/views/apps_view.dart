@@ -14,6 +14,7 @@ import 'homeproxy/homeproxy_workspace.dart';
 import 'network_share_page.dart';
 import 'openclash/openclash_workspace.dart';
 import 'passwall/passwall_workspace.dart';
+import 'prism_service_page.dart';
 import 'router_file_manager_page.dart';
 import 'router_manager_sheet.dart';
 import 'ssh_terminal_page.dart';
@@ -114,6 +115,8 @@ class _AppsViewState extends State<AppsView> {
         final oc = store.openClash;
         final pw = store.passWall;
         final hp = store.homeProxy;
+        final rs = store.prismRs;
+        final lite = store.prismLite;
         final ns = store.networkShare;
 
         return ListView(
@@ -325,6 +328,78 @@ class _AppsViewState extends State<AppsView> {
                 openBuilder: (_, _) => HomeProxyPage(store: store),
               ),
             ],
+            if (rs.installed) ...[
+              const SizedBox(height: 12),
+              ServiceAppEntryCard(
+                icon: const PrismRsBrandIcon(size: 36, radius: 11),
+                title: 'Prism RS',
+                running: rs.running,
+                busy: _busyApps.contains('prism-rs'),
+                pills: [
+                  StatusPill(
+                    label: '模式 ${rs.modeLabel}',
+                    tone: StatusTone.info,
+                    compact: true,
+                  ),
+                  StatusPill(
+                    label: '版本 ${_cleanVersion(rs.version)}',
+                    tone: StatusTone.muted,
+                    compact: true,
+                  ),
+                ],
+                onToggle: (v) => _runAppAction(
+                  'prism-rs',
+                  () => store.controlPrismRs(v ? 'start' : 'stop'),
+                ),
+                onRestart: () => _runAppAction(
+                  'prism-rs',
+                  () => store.controlPrismRs('restart'),
+                ),
+                restartLabel: '重启服务',
+                openLabel: '控制面板',
+                openBuilder: (_, _) => PrismServicePage(
+                  store: store,
+                  kind: PrismServiceKind.rs,
+                ),
+              ),
+            ],
+            if (lite.installed) ...[
+              const SizedBox(height: 12),
+              ServiceAppEntryCard(
+                icon: const PrismLiteBrandIcon(size: 36, radius: 11),
+                title: 'Prism RS Lite',
+                running: lite.running,
+                busy: _busyApps.contains('prism-lite'),
+                pills: [
+                  StatusPill(
+                    label: lite.intervalHours > 0
+                        ? '周期 ${lite.intervalHours}h'
+                        : lite.scheduleLabel,
+                    tone: StatusTone.info,
+                    compact: true,
+                  ),
+                  StatusPill(
+                    label: '版本 ${_cleanVersion(lite.version)}',
+                    tone: StatusTone.muted,
+                    compact: true,
+                  ),
+                ],
+                onToggle: (v) => _runAppAction(
+                  'prism-lite',
+                  () => store.controlPrismLite(v ? 'start' : 'stop'),
+                ),
+                onRestart: () => _runAppAction(
+                  'prism-lite',
+                  () => store.controlPrismLite('restart'),
+                ),
+                restartLabel: '重启服务',
+                openLabel: '控制面板',
+                openBuilder: (_, _) => PrismServicePage(
+                  store: store,
+                  kind: PrismServiceKind.lite,
+                ),
+              ),
+            ],
             if (ns.installed) ...[
               const SizedBox(height: 12),
               ServiceAppEntryCard(
@@ -370,6 +445,8 @@ class _AppsViewState extends State<AppsView> {
             if (!oc.installed &&
                 !pw.installed &&
                 !hp.installed &&
+                !rs.installed &&
+                !lite.installed &&
                 !ns.installed &&
                 (store.loadingApps || !store.appsEverLoaded)) ...[
               const SizedBox(height: 44),

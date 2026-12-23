@@ -1180,3 +1180,72 @@ class HomeProxyBrandIcon extends StatelessWidget {
     );
   }
 }
+
+/// Vector brand badge for Prism RS (`luci-app-prism-rs`, Mihomo/Concord core).
+class PrismRsBrandIcon extends StatelessWidget {
+  const PrismRsBrandIcon({
+    super.key,
+    this.size = 28,
+    this.radius = 8,
+  });
+
+  final double size;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: ShapeDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF6366F1), Color(0xFFA855F7)],
+        ),
+        shape: ui.AppShape.all(radius),
+      ),
+      alignment: Alignment.center,
+      child: GlyphIcon(
+        AppIcons.shield,
+        size: size * 0.62,
+        color: const Color(0xFFFFFFFF),
+      ),
+    );
+  }
+}
+
+/// Vector brand badge for Prism RS Lite (`luci-app-prism-rs-lite`), the
+/// lightweight speed-test / scheduling companion for Prism RS.
+class PrismLiteBrandIcon extends StatelessWidget {
+  const PrismLiteBrandIcon({
+    super.key,
+    this.size = 28,
+    this.radius = 8,
+  });
+
+  final double size;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: ShapeDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF10B981), Color(0xFF14B8A6)],
+        ),
+        shape: ui.AppShape.all(radius),
+      ),
+      alignment: Alignment.center,
+      child: GlyphIcon(
+        AppIcons.bolt,
+        size: size * 0.64,
+        color: const Color(0xFFFFFFFF),
+      ),
+    );
+  }
+}

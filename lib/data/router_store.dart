@@ -12,14 +12,17 @@ import 'format_utils.dart';
 import 'models.dart';
 import 'passwall_models.dart';
 import 'prefs_store.dart';
+import 'prism_models.dart';
 import 'ssh_service.dart';
 import 'ubus_client.dart';
 import 'ubus_homeproxy_ext.dart';
 import 'ubus_openwrt_ext.dart';
 import 'ubus_passwall_ext.dart';
+import 'ubus_prism_ext.dart';
 
 export 'homeproxy_models.dart';
 export 'passwall_models.dart';
+export 'prism_models.dart';
 
 typedef ActionResult = ({bool ok, String message});
 
@@ -239,10 +242,12 @@ class RouterStore extends ChangeNotifier {
   bool loadingSystem = false;
   String? systemError;
 
-  // Apps (OpenClash, PassWall, HomeProxy & Network Share) + Proxy Outbound IP
+  // Apps (OpenClash, PassWall, HomeProxy, Prism RS/Lite & Network Share)
   OpenClashSummary openClash = const OpenClashSummary();
   PassWallSummary passWall = const PassWallSummary();
   HomeProxySummary homeProxy = const HomeProxySummary();
+  PrismRsSummary prismRs = const PrismRsSummary();
+  PrismLiteSummary prismLite = const PrismLiteSummary();
   NetworkShareState networkShare = const NetworkShareState();
   ProxyOutboundIpInfo? proxyOutboundIp;
   bool loadingApps = false;
@@ -721,6 +726,12 @@ class RouterStore extends ChangeNotifier {
           if (m['homeProxy'] is Map) {
             homeProxy = HomeProxySummary.fromJson(asMap(m['homeProxy']));
           }
+          if (m['prismRs'] is Map) {
+            prismRs = PrismRsSummary.fromJson(asMap(m['prismRs']));
+          }
+          if (m['prismLite'] is Map) {
+            prismLite = PrismLiteSummary.fromJson(asMap(m['prismLite']));
+          }
           if (m['networkShare'] is Map) {
             networkShare = NetworkShareState.fromJson(asMap(m['networkShare']));
           }
@@ -765,6 +776,8 @@ class RouterStore extends ChangeNotifier {
           'openClash': openClash.toJson(),
           'passWall': passWall.toJson(),
           'homeProxy': homeProxy.toJson(),
+          'prismRs': prismRs.toJson(),
+          'prismLite': prismLite.toJson(),
           'networkShare': networkShare.toJson(),
           if (proxyOutboundIp != null)
             'proxyOutboundIp': proxyOutboundIp!.toJson(),
@@ -1540,6 +1553,8 @@ class RouterStore extends ChangeNotifier {
     openClash = const OpenClashSummary();
     passWall = const PassWallSummary();
     homeProxy = const HomeProxySummary();
+    prismRs = const PrismRsSummary();
+    prismLite = const PrismLiteSummary();
     networkShare = const NetworkShareState();
     proxyOutboundIp = null;
     appsEverLoaded = false;
@@ -2106,13 +2121,25 @@ class RouterStore extends ChangeNotifier {
         ),
         activeClient.fetchPassWallSummary(svcs, previous: passWall),
         activeClient.fetchHomeProxySummary(svcs, previous: homeProxy),
+        activeClient.fetchPrismRsSummary(
+          svcs,
+          previous: prismRs,
+          forceVersionProbe: forceVersionProbe,
+        ),
+        activeClient.fetchPrismLiteSummary(
+          svcs,
+          previous: prismLite,
+          forceVersionProbe: forceVersionProbe,
+        ),
         activeClient.fetchNetworkShareState(svcs),
       ]);
       if (_disposed || gen != _sessionGen) return;
       openClash = res[0] as OpenClashSummary;
       passWall = res[1] as PassWallSummary;
       homeProxy = res[2] as HomeProxySummary;
-      networkShare = res[3] as NetworkShareState;
+      prismRs = res[3] as PrismRsSummary;
+      prismLite = res[4] as PrismLiteSummary;
+      networkShare = res[5] as NetworkShareState;
       appsEverLoaded = true;
       unawaited(_persistAppsCache(profileId: profId));
       if (openClash.running &&
@@ -2390,6 +2417,67 @@ class RouterStore extends ChangeNotifier {
       AppLogger.instance.error('HomeProxy', '服务操作失败：$action', e);
       return (ok: false, message: 'HomeProxy 操作失败：$e');
     }
+  }
+
+  Future<ActionResult> controlPrismRs(String action) async {
+    final gen = _sessionGen;
+    try {
+      await _client.controlPrismRsService(action);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (!_disposed && gen == _sessionGen) {
+        await refreshApps();
+      }
+      final label = _serviceActionLabel(action);
+      AppLogger.instance.info('Prism RS', '服务操作成功：$action');
+      return (ok: true, message: 'Prism RS 已$label');
+    } catch (e) {
+      AppLogger.instance.error('Prism RS', '服务操作失败：$action', e);
+      return (ok: false, message: 'Prism RS 操作失败：$e');
+    }
+  }
+
+  Future<ActionResult> controlPrismLite(String action) async {
+    final gen = _sessionGen;
+    try {
+      await _client.controlPrismLiteService(action);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (!_disposed && gen == _sessionGen) {
+        await refreshApps();
+      }
+      final label = _serviceActionLabel(action);
+      AppLogger.instance.info('Prism RS Lite', '服务操作成功：$action');
+      return (ok: true, message: 'Prism RS Lite 已$label');
+    } catch (e) {
+      AppLogger.instance.error('Prism RS Lite', '服务操作失败：$action', e);
+      return (ok: false, message: 'Prism RS Lite 操作失败：$e');
+    }
+  }
+
+  /// Prism RS core dashboard (Mihomo/Concord external-controller UI).
+  String get prismRsPanelUrl {
+    final profile = activeProfile;
+    var rawHost = profile?.cleanHost ?? '';
+    if (rawHost.isEmpty) {
+      rawHost = Uri.tryParse(host)?.host ?? host;
+    }
+    if (rawHost.isEmpty) rawHost = '127.0.0.1';
+    final formattedHost =
+        rawHost.contains(':') && !rawHost.startsWith('[')
+        ? '[$rawHost]'
+        : rawHost;
+    final port = prismRs.ctrlPort > 0 ? prismRs.ctrlPort : 9090;
+    return 'http://$formattedHost:$port/ui/';
+  }
+
+  /// Prism RS Lite control page in router LuCI.
+  String get prismLitePanelUrl {
+    final profile = activeProfile;
+    final rawBase =
+        profile?.normalizedBaseUrl ?? FormatUtils.normalizeBaseUrl(host);
+    final base = rawBase.endsWith('/')
+        ? rawBase.substring(0, rawBase.length - 1)
+        : rawBase;
+    return '$base/cgi-bin/luci/admin/services/prism_rs_lite/main';
   }
 
   // ==================== Actions ====================
