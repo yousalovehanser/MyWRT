@@ -204,7 +204,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
     final entries = data?.entries ?? const <ConnectionEntry>[];
     final isGraph = store.connViewMode == 'graph';
 
-    if (store.lusionCompat) {
+    if (store.lusionCompat && store.lusionConnectionsMissing) {
       final snap = store.snapshot;
       final conns = snap?.connections;
       final clients = (snap?.clients ?? const <ClientInfo>[])
@@ -235,7 +235,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
                   ],
                 ),
                 Text(
-                  '已通过 Lusion 原生接口读取连接计数与客户端流量；Lusion 主题当前未提供逐条连接与流向图接口，已记录待补充。',
+                  '当前 Lusion 主题未提供逐条连接与流向图接口（luci.lusion.connections），请升级 luci-theme-lusion；以下为连接计数概览。',
                   style: ui.AppTextStyle.caption1
                       .of(context)
                       .copyWith(color: cs.onSurfaceVariant),
@@ -341,7 +341,7 @@ class _ConnectionsPageState extends State<ConnectionsPage> {
       );
     }
 
-    if (store.maofanMissing) {
+    if (store.maofanMissing && !store.lusionCompat) {
       return Center(
         child: Padding(
           padding: EdgeInsets.fromLTRB(24, topPad + 12, 24, 24),

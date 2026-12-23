@@ -286,6 +286,8 @@ class RouterStore extends ChangeNotifier {
   /// True when the router runs `luci-theme-lusion` without MaoFan; data is
   /// collected from Lusion's native uBus/helper interfaces instead.
   bool lusionCompat = false;
+  /// 当前 Lusion 主题版本过旧、缺少 `luci.lusion.connections` 时置位。
+  bool lusionConnectionsMissing = false;
   MaofanReleaseInfo? maofanLatestRelease;
   bool checkingMaofanUpdate = false;
   String? maofanUpdateCheckError;
@@ -1160,6 +1162,7 @@ class RouterStore extends ChangeNotifier {
       autoConnecting = false;
       maofanMissing = detectedMaofanMissing;
       lusionCompat = detectedLusionCompat;
+      lusionConnectionsMissing = false;
       lastError = null;
       _historyBootstrapped = false;
       rxSeries.clear();
@@ -1654,6 +1657,7 @@ class RouterStore extends ChangeNotifier {
     realtimeStats = const RealtimeStatsSnapshot();
     maofanInstalledVersion = '';
     maofanMissing = false;
+    lusionConnectionsMissing = false;
     maofanLatestRelease = null;
     maofanUpdateCheckError = null;
     offloadNoticeDismissed = false;
@@ -1972,19 +1976,6 @@ class RouterStore extends ChangeNotifier {
     if (!loggedIn || autoConnecting || _pollingConnNow || _disposed) return;
     final gen = _sessionGen;
     final activeClient = _client;
-    if (lusionCompat) {
-      final snap = snapshot;
-      connections = ConnectionsResponse(
-        time: snap?.time ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000),
-        summary: ConnectionsSummary(
-          total: snap?.connections.count ?? 0,
-          max: snap?.connections.max ?? 0,
-          clientCount: snap?.clients.length ?? 0,
-        ),
-      );
-      _bumpConnections();
-      return;
-    }
     _pollingConnNow = true;
     if (showIndicator) _pushBusy(true);
     if (connections == null) {
@@ -2003,12 +1994,26 @@ class RouterStore extends ChangeNotifier {
         groupBy: wantGraph ? connGraphGroupBy : null,
         scope: wantGraph ? connGraphScope : null,
         weight: wantGraph ? connGraphWeight : null,
+        object: lusionCompat ? 'luci.lusion' : 'maofan',
       );
       if (_disposed || gen != _sessionGen) return;
+      if (lusionCompat && lusionConnectionsMissing) {
+        lusionConnectionsMissing = false;
+        _bumpApp();
+      }
       connections = res;
     } on UbusException catch (e) {
       if (_disposed || gen != _sessionGen) return;
-      if (UbusClient.isMissingObjectCode(e.code) &&
+      if (lusionCompat && UbusClient.isMissingObjectCode(e.code)) {
+        final wasMissing = lusionConnectionsMissing;
+        lusionConnectionsMissing = true;
+        connections = const ConnectionsResponse(
+          time: 0,
+          summary: ConnectionsSummary(),
+        );
+        if (!wasMissing) _bumpApp();
+      } else if (!lusionCompat &&
+          UbusClient.isMissingObjectCode(e.code) &&
           (e.message.contains('maofan') || e.message.contains('MaoFan'))) {
         final wasMissing = maofanMissing;
         maofanMissing = true;

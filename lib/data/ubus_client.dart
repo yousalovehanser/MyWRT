@@ -2124,8 +2124,9 @@ class UbusClient {
     String? groupBy,
     String? scope,
     String? weight,
+    String object = 'maofan',
   }) async {
-    final data = await call('maofan', 'connections', {
+    final data = await call(object, 'connections', {
       'ip': ip,
       'proto': proto,
       'state': state,
