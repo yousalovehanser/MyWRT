@@ -97,6 +97,40 @@ UplinkMode detectUplinkMode(List<NetworkInterfaceDetail> interfaces) {
   return UplinkMode.wanUplink;
 }
 
+/// Picks the single primary default-route egress from snapshot `wans` maps.
+///
+/// Multi-WAN load balancing (mwan3) can leave a default route on both `wan`
+/// (low metric) and `wan2` (higher metric), and `wan6*` interfaces carry an
+/// IPv6 default route. "默认路由" should describe only the primary egress:
+/// prefer a live IPv4 default route, then the smallest route metric.
+Map<String, dynamic>? pickPrimaryWanEgress(
+  List<Map<String, dynamic>> wans,
+) {
+  final candidates = wans
+      .where(
+        (w) =>
+            w['up'] == true &&
+            (w['_has_route4'] == true || w['_has_route6'] == true),
+      )
+      .toList();
+  if (candidates.isEmpty) return null;
+  candidates.sort((a, b) {
+    final a4 = a['_has_route4'] == true ? 0 : 1;
+    final b4 = b['_has_route4'] == true ? 0 : 1;
+    if (a4 != b4) return a4.compareTo(b4);
+    final ma = asInt(a['metric']) ?? (1 << 30);
+    final mb = asInt(b['metric']) ?? (1 << 30);
+    if (ma != mb) return ma.compareTo(mb);
+    final ra = a['role'] == 'wan' ? 0 : 1;
+    final rb = b['role'] == 'wan' ? 0 : 1;
+    if (ra != rb) return ra.compareTo(rb);
+    return (a['name'] ?? '').toString().compareTo(
+      (b['name'] ?? '').toString(),
+    );
+  });
+  return candidates.first;
+}
+
 /// Parses `/proc/net/arp` and returns the uppercase MAC for [ip], or null.
 String? gatewayMacFromArp(String arpTable, String ip) {
   final target = ip.trim();

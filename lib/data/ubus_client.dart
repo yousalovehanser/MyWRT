@@ -1288,7 +1288,9 @@ class UbusClient {
         'label': label,
         'role': isLanUplink ? 'lan' : 'wan',
         'bypass': isLanUplink,
-        'is_default_route': hasDefRoute,
+        // Assigned after picking the primary egress below so load-balanced
+        // WAN2 and IPv6-only WAN6* are not mislabeled as "默认路由".
+        'is_default_route': false,
         'up': up,
         'device': dev,
         'phys_device': ?(physDev != null && physDev != dev ? physDev : null),
@@ -1330,17 +1332,24 @@ class UbusClient {
         asInt(b['metric']) ?? 1 << 30,
       );
     });
+    Map<String, dynamic> primaryWan;
+    final primaryEgress = pickPrimaryWanEgress(wans);
+    // Only the primary egress carries the "默认路由" badge; clear private
+    // route hints after selection.
+    for (final w in wans) {
+      w['is_default_route'] = identical(w, primaryEgress);
+    }
     for (final w in wans) {
       w.remove('_has_route4');
       w.remove('_has_route6');
     }
-
-    Map<String, dynamic> primaryWan;
     if (wans.isNotEmpty) {
-      primaryWan = wans.firstWhere(
-        (w) => w['up'] == true,
-        orElse: () => wans.first,
-      );
+      primaryWan =
+          primaryEgress ??
+          wans.firstWhere(
+            (w) => w['up'] == true,
+            orElse: () => wans.first,
+          );
     } else {
       final lanIface = allIfaces.firstWhere(
         (i) => i['is_lan'] == true,

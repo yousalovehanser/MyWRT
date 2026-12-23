@@ -171,6 +171,79 @@ void main() {
     );
   });
 
+  test('only lowest-metric IPv4 egress is picked as default route', () {
+    // mwan3 load balancing: wan (metric 1) and wan2 (metric 10) both have an
+    // IPv4 default route; wan6/wan6_2 only have IPv6 default routes.
+    final wans = <Map<String, dynamic>>[
+      {
+        'name': 'wan2',
+        'role': 'wan',
+        'up': true,
+        'metric': 10,
+        '_has_route4': true,
+        '_has_route6': false,
+      },
+      {
+        'name': 'wan6_2',
+        'role': 'wan',
+        'up': true,
+        'metric': 20,
+        '_has_route4': false,
+        '_has_route6': true,
+      },
+      {
+        'name': 'wan6',
+        'role': 'wan',
+        'up': true,
+        'metric': 1,
+        '_has_route4': false,
+        '_has_route6': true,
+      },
+      {
+        'name': 'wan',
+        'role': 'wan',
+        'up': true,
+        'metric': 1,
+        '_has_route4': true,
+        '_has_route6': true,
+      },
+    ];
+    final egress = pickPrimaryWanEgress(wans);
+    expect(egress?['name'], 'wan');
+    for (final w in wans) {
+      w['is_default_route'] = identical(w, egress);
+    }
+    expect(
+      wans.where((w) => w['is_default_route'] == true).map((w) => w['name']),
+      ['wan'],
+    );
+    expect(wans.firstWhere((w) => w['name'] == 'wan2')['is_default_route'], isFalse);
+    expect(wans.firstWhere((w) => w['name'] == 'wan6')['is_default_route'], isFalse);
+    expect(wans.firstWhere((w) => w['name'] == 'wan6_2')['is_default_route'], isFalse);
+  });
+
+  test('IPv6 egress is picked only when no IPv4 default route exists', () {
+    final wans = <Map<String, dynamic>>[
+      {
+        'name': 'wan6_2',
+        'role': 'wan',
+        'up': true,
+        'metric': 20,
+        '_has_route4': false,
+        '_has_route6': true,
+      },
+      {
+        'name': 'wan6',
+        'role': 'wan',
+        'up': true,
+        'metric': 1,
+        '_has_route4': false,
+        '_has_route6': true,
+      },
+    ];
+    expect(pickPrimaryWanEgress(wans)?['name'], 'wan6');
+  });
+
   test('gatewayMacFromArp parses /proc/net/arp', () {
     const table = '''
 IP address       HW type     Flags       HW address            Mask     Device
