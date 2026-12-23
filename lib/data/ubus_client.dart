@@ -1149,13 +1149,38 @@ class UbusClient {
       final firstIp = ipv4List.isNotEmpty
           ? asStr(asMap(ipv4List.first)['address'])
           : null;
+      String? ipv6Addr;
+      for (final rawAddr in asList(m['ipv6-address'])) {
+        final am = asMap(rawAddr);
+        final addr = asStr(am['address']);
+        if (addr == null || addr.isEmpty) continue;
+        // Skip link-local (fe80::) so WAN6 shows its global IPv6 address.
+        if (addr.toLowerCase().startsWith('fe80')) continue;
+        ipv6Addr = addr;
+        break;
+      }
+      String? ipv6Prefix;
+      for (final rawPrefix in asList(m['ipv6-prefix'])) {
+        final pm = asMap(rawPrefix);
+        final addr = asStr(pm['address']);
+        if (addr == null || addr.isEmpty) continue;
+        final mask = asInt(pm['mask']);
+        ipv6Prefix = mask != null ? '$addr/$mask' : addr;
+        break;
+      }
       final routes = asList(m['route']);
       String? gw;
+      String? gw6;
       for (final r in routes) {
         final rm = asMap(r);
-        if (asStr(rm['target']) == '0.0.0.0') {
-          gw = asStr(rm['nexthop']);
-          break;
+        final target = asStr(rm['target']);
+        final mask = asInt(rm['mask']);
+        if (target == '0.0.0.0' && (mask ?? 0) == 0) {
+          final nh = asStr(rm['nexthop']);
+          if (nh != null && nh != '0.0.0.0') gw ??= nh;
+        } else if (target == '::' && (mask ?? 0) == 0) {
+          final nh = asStr(rm['nexthop']);
+          if (nh != null && nh != '::') gw6 ??= nh;
         }
       }
       wans.add({
@@ -1168,7 +1193,11 @@ class UbusClient {
         'uptime': asInt(m['uptime']) ?? 0,
         'ip': ?firstIp,
         'gateway': ?gw,
+        'gateway6': ?gw6,
         'dns': asList(m['dns-server']).map((e) => e.toString()).toList(),
+        'ipv6': ?ipv6Addr,
+        'ipv6_addr': ?ipv6Addr,
+        'ipv6_prefix': ?ipv6Prefix,
       });
     }
 
@@ -2530,7 +2559,10 @@ class UbusClient {
 
     return UpnpConfig(
       sectionName: sectionName,
-      enabled: asBool(cfgSec['enabled']),
+      enabled: asBool(
+        cfgSec['enabled'],
+        fallback: asBool(cfgSec['enable']),
+      ),
       enableUpnp: asBool(cfgSec['enable_upnp'], fallback: true),
       enableNatpmp: asBool(cfgSec['enable_natpmp'], fallback: true),
       secureMode: asBool(cfgSec['secure_mode'], fallback: true),

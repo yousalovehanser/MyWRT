@@ -1255,6 +1255,14 @@ class _InterfacesPageState extends State<InterfacesPage>
                               mono: true,
                             ),
                           ],
+                          if (iface.gateway6 != null) ...[
+                            const ui.Divider(height: 1),
+                            KeyValueRow(
+                              label: 'IPv6 网关',
+                              value: iface.gateway6!,
+                              mono: true,
+                            ),
+                          ],
                           if (iface.ipv6.isNotEmpty) ...[
                             const ui.Divider(height: 1),
                             KeyValueRow(
@@ -1265,6 +1273,19 @@ class _InterfacesPageState extends State<InterfacesPage>
                                 context,
                                 'IPv6',
                                 iface.ipv6.first,
+                              ),
+                            ),
+                          ],
+                          if (iface.ipv6Prefixes.isNotEmpty) ...[
+                            const ui.Divider(height: 1),
+                            KeyValueRow(
+                              label: 'IPv6 前缀',
+                              value: iface.ipv6Prefixes.first,
+                              mono: true,
+                              onTap: () => copyWithToast(
+                                context,
+                                'IPv6 前缀',
+                                iface.ipv6Prefixes.first,
                               ),
                             ),
                           ],
@@ -1731,6 +1752,14 @@ class _NatUpnpRootSheetState extends State<_NatUpnpRootSheet> {
   bool _togglingUpnp = false;
   int? _deletingNum;
 
+  @override
+  void initState() {
+    super.initState();
+    if (widget.asPage) {
+      unawaited(widget.store.refreshUpnpOnly());
+    }
+  }
+
   Future<void> _triggerNat() async {
     setState(() => _testingNat = true);
     final res = await widget.store.triggerNatTest();
@@ -1741,12 +1770,28 @@ class _NatUpnpRootSheetState extends State<_NatUpnpRootSheet> {
   }
 
   Future<void> _toggleUpnpEnabled(bool value) async {
-    final cfg = widget.store.upnpConfig ?? const UpnpConfig();
     setState(() => _togglingUpnp = true);
-    final res = await widget.store.saveUpnpConfig(cfg.copyWith(enabled: value));
-    if (mounted) {
-      setState(() => _togglingUpnp = false);
-      showActionToast(context, res);
+    try {
+      // Never fall back to a synthetic default config: writing that back could
+      // overwrite the real router config. Fetch it first if it is not loaded.
+      if (widget.store.upnpConfig == null) {
+        await widget.store.refreshUpnpOnly();
+      }
+      if (!mounted) return;
+      final cfg = widget.store.upnpConfig;
+      if (cfg == null) {
+        showActionToast(
+          context,
+          (ok: false, message: 'UPnP 配置读取失败，请刷新后重试'),
+        );
+        return;
+      }
+      final res = await widget.store.saveUpnpConfig(
+        cfg.copyWith(enabled: value),
+      );
+      if (mounted) showActionToast(context, res);
+    } finally {
+      if (mounted) setState(() => _togglingUpnp = false);
     }
   }
 

@@ -1454,13 +1454,97 @@ class _DashboardViewState extends State<DashboardView> {
     WanItem? wan,
   ) {
     final cs = context.colorScheme;
-    final ip = wan?.ip ?? snap.wan.ip;
-    final gw = wan?.gateway ?? snap.wan.gateway;
-    final lat = wan?.gatewayLatencyMs ?? snap.wan.gatewayLatencyMs;
-    final ipv6 =
-        wan?.ipv6Addr ?? wan?.ipv6 ?? snap.wan.ipv6Addr ?? snap.wan.ipv6;
+    // When a specific WAN interface is selected, never borrow another WAN's
+    // IPv4/gateway (e.g. WAN6 has no IPv4, it has its own IPv6 address/gateway).
+    final ip = wan != null ? wan.ip : snap.wan.ip;
+    final gw = wan != null ? wan.gateway : snap.wan.gateway;
+    final gw6 = wan != null ? wan.gateway6 : snap.wan.gateway6;
+    final lat = wan != null ? wan.gatewayLatencyMs : snap.wan.gatewayLatencyMs;
+    final ipv6 = wan != null
+        ? (wan.ipv6Addr ?? wan.ipv6)
+        : (snap.wan.ipv6Addr ?? snap.wan.ipv6);
+    final ipv6Prefix = wan != null ? wan.ipv6Prefix : snap.wan.ipv6Prefix;
     final proto = (wan?.proto ?? snap.wan.proto ?? 'WAN').toUpperCase();
     final isPub = FormatUtils.isPublicIpv4(ip);
+
+    final detailRows = <Widget>[];
+    void addDetailRow(Widget row, {bool divider = true}) {
+      if (divider && detailRows.isNotEmpty) {
+        detailRows.add(const ui.Divider(height: 1));
+      }
+      detailRows.add(row);
+    }
+
+    if (ip != null) {
+      addDetailRow(
+        KeyValueRow(
+          label: 'IPv4',
+          value: ip,
+          mono: true,
+          trailing: StatusPill(
+            label: isPub ? '公网' : '内网',
+            tone: isPub ? StatusTone.success : StatusTone.warning,
+          ),
+          onTap: () => copyWithToast(context, 'IPv4', ip),
+        ),
+      );
+    }
+    if (gw != null) {
+      addDetailRow(
+        KeyValueRow(
+          label: '网关',
+          value: gw,
+          mono: true,
+          trailing: lat == null
+              ? null
+              : StatusPill(
+                  label: '${lat.toStringAsFixed(1)} ms',
+                  tone: lat < 20
+                      ? StatusTone.success
+                      : lat < 60
+                      ? StatusTone.warning
+                      : StatusTone.error,
+                ),
+          onTap: () => copyWithToast(context, '网关', gw),
+        ),
+      );
+    }
+    if (ipv6 != null) {
+      addDetailRow(
+        KeyValueRow(
+          label: 'IPv6',
+          value: ipv6,
+          mono: true,
+          onTap: () => copyWithToast(context, 'IPv6', ipv6),
+        ),
+      );
+    }
+    if (ipv6Prefix != null) {
+      addDetailRow(
+        KeyValueRow(
+          label: 'IPv6 前缀',
+          value: ipv6Prefix,
+          mono: true,
+          onTap: () => copyWithToast(context, 'IPv6 前缀', ipv6Prefix),
+        ),
+      );
+    }
+    if (gw6 != null) {
+      addDetailRow(
+        KeyValueRow(
+          label: 'IPv6 网关',
+          value: gw6,
+          mono: true,
+          onTap: () => copyWithToast(context, 'IPv6 网关', gw6),
+        ),
+      );
+    }
+    if (detailRows.isEmpty) {
+      addDetailRow(
+        const KeyValueRow(label: 'IPv4', value: '未获取', mono: true),
+        divider: false,
+      );
+    }
 
     return ui.OpenContainer<void>(
       transition: ui.OpenContainerTransition.zoom,
@@ -1509,54 +1593,7 @@ class _DashboardViewState extends State<DashboardView> {
               ),
             DashboardBlock(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-              child: Column(
-                children: [
-                  KeyValueRow(
-                    label: 'IPv4',
-                    value: ip ?? '未获取',
-                    mono: true,
-                    trailing: ip == null
-                        ? null
-                        : StatusPill(
-                            label: isPub ? '公网' : '内网',
-                            tone: isPub
-                                ? StatusTone.success
-                                : StatusTone.warning,
-                          ),
-                    onTap: ip == null
-                        ? null
-                        : () => copyWithToast(context, 'IPv4', ip),
-                  ),
-                  const ui.Divider(height: 1),
-                  KeyValueRow(
-                    label: '网关',
-                    value: gw ?? '--',
-                    mono: true,
-                    trailing: lat == null
-                        ? null
-                        : StatusPill(
-                            label: '${lat.toStringAsFixed(1)} ms',
-                            tone: lat < 20
-                                ? StatusTone.success
-                                : lat < 60
-                                ? StatusTone.warning
-                                : StatusTone.error,
-                          ),
-                    onTap: gw == null
-                        ? null
-                        : () => copyWithToast(context, '网关', gw),
-                  ),
-                  if (ipv6 != null) ...[
-                    const ui.Divider(height: 1),
-                    KeyValueRow(
-                      label: 'IPv6',
-                      value: ipv6,
-                      mono: true,
-                      onTap: () => copyWithToast(context, 'IPv6', ipv6),
-                    ),
-                  ],
-                ],
-              ),
+              child: Column(children: detailRows),
             ),
           ],
         ),

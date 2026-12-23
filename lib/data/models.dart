@@ -148,6 +148,7 @@ class WanItem {
   final int? uptime;
   final String? ip;
   final String? gateway;
+  final String? gateway6;
   final double? gatewayLatencyMs;
   final List<String> dns;
   final String? ipv6;
@@ -170,6 +171,7 @@ class WanItem {
     this.uptime,
     this.ip,
     this.gateway,
+    this.gateway6,
     this.gatewayLatencyMs,
     this.dns = const [],
     this.ipv6,
@@ -198,6 +200,7 @@ class WanItem {
       uptime: asInt(json['uptime']),
       ip: asStr(json['ip']),
       gateway: asStr(json['gateway']),
+      gateway6: asStr(json['gateway6']),
       gatewayLatencyMs: asDouble(json['gateway_latency_ms']),
       dns: asList(json['dns']).map((e) => e.toString()).where((e) => e.isNotEmpty).toList(),
       ipv6: asStr(json['ipv6']),
@@ -219,6 +222,7 @@ class WanSummary {
   final String? proto;
   final String? ip;
   final String? gateway;
+  final String? gateway6;
   final double? gatewayLatencyMs;
   final List<String> dns;
   final String? ipv6;
@@ -237,6 +241,7 @@ class WanSummary {
     this.proto,
     this.ip,
     this.gateway,
+    this.gateway6,
     this.gatewayLatencyMs,
     this.dns = const [],
     this.ipv6,
@@ -256,6 +261,7 @@ class WanSummary {
     proto: asStr(json['proto']),
     ip: asStr(json['ip']),
     gateway: asStr(json['gateway']),
+    gateway6: asStr(json['gateway6']),
     gatewayLatencyMs: asDouble(json['gateway_latency_ms']),
     dns: asList(json['dns']).map((e) => e.toString()).where((e) => e.isNotEmpty).toList(),
     ipv6: asStr(json['ipv6']),
@@ -1865,6 +1871,7 @@ class NetworkInterfaceDetail {
   final List<String> ipv6;
   final List<String> ipv6Prefixes;
   final String? gateway;
+  final String? gateway6;
   final List<String> dns;
   final InterfaceUciConfig? uci;
   final NetworkDeviceStats? stats;
@@ -1885,6 +1892,7 @@ class NetworkInterfaceDetail {
     this.ipv6 = const [],
     this.ipv6Prefixes = const [],
     this.gateway,
+    this.gateway6,
     this.dns = const [],
     this.uci,
     this.stats,
@@ -1911,6 +1919,7 @@ class NetworkInterfaceDetail {
     ipv6: ipv6,
     ipv6Prefixes: ipv6Prefixes,
     gateway: gateway,
+    gateway6: gateway6,
     dns: dns,
     uci: uci ?? this.uci,
     stats: stats ?? this.stats,
@@ -1934,7 +1943,8 @@ class NetworkInterfaceDetail {
       final m = asMap(item);
       final addr = asStr(m['address']);
       final mask = asInt(m['mask']);
-      if (addr != null) v6.add(mask != null ? '$addr/$mask' : addr);
+      if (addr == null || addr.toLowerCase().startsWith('fe80')) continue;
+      v6.add(mask != null ? '$addr/$mask' : addr);
     }
     final prefixes = <String>[];
     for (final item in asList(json['ipv6-prefix'])) {
@@ -1944,13 +1954,20 @@ class NetworkInterfaceDetail {
       if (addr != null) prefixes.add(mask != null ? '$addr/$mask' : addr);
     }
     String? gw;
+    String? gw6;
     for (final r in asList(json['route'])) {
       final m = asMap(r);
-      if (asStr(m['target']) == '0.0.0.0' && (asInt(m['mask']) ?? -1) == 0) {
+      final target = asStr(m['target']);
+      final mask = asInt(m['mask']);
+      if (target == '0.0.0.0' && (mask ?? -1) == 0) {
         final nh = asStr(m['nexthop']);
         if (nh != null && nh != '0.0.0.0') {
-          gw = nh;
-          break;
+          gw ??= nh;
+        }
+      } else if (target == '::' && (mask ?? 0) == 0) {
+        final nh = asStr(m['nexthop']);
+        if (nh != null && nh != '::') {
+          gw6 ??= nh;
         }
       }
     }
@@ -1968,6 +1985,7 @@ class NetworkInterfaceDetail {
       ipv6: v6,
       ipv6Prefixes: prefixes,
       gateway: gw,
+      gateway6: gw6,
       dns: asList(json['dns-server'])
           .map((e) => e.toString())
           .where((e) => e.isNotEmpty)

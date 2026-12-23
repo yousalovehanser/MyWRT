@@ -1937,6 +1937,7 @@ class RouterStore extends ChangeNotifier {
     final prevWifi = wifiConfigs;
     final prevIfaces = interfaces;
     final prevDevs = deviceStatuses;
+    final prevUpnpRules = upnpRules;
     final prevUpnp = upnpConfig;
     loadingNetwork = true;
     networkError = null;
@@ -1954,10 +1955,14 @@ class RouterStore extends ChangeNotifier {
         activeClient
             .fetchNetworkInterfaces(deviceStatuses: devs)
             .catchError((_) => prevIfaces),
-        activeClient.fetchUpnpRules().catchError((_) => const <UpnpRule>[]),
+        activeClient.fetchUpnpRules().catchError((_) => prevUpnpRules),
+        // Preserve the previous config (or null) on read failure instead of
+        // synthesizing a default disabled config, which makes the UPnP switch
+        // disagree with the router's actual state.
         activeClient
             .fetchUpnpConfig()
-            .catchError((_) => prevUpnp ?? const UpnpConfig()),
+            .then<Object?>((v) => v)
+            .catchError((_) => prevUpnp),
       ]);
       if (_disposed || gen != _sessionGen) return;
       deviceStatuses = devs;
@@ -2018,14 +2023,16 @@ class RouterStore extends ChangeNotifier {
     if (!loggedIn || autoConnecting || _disposed) return;
     final gen = _sessionGen;
     final activeClient = _client;
+    final prevRules = upnpRules;
     final prevUpnp = upnpConfig;
     if (showIndicator) _pushBusy(true);
     try {
       final results = await Future.wait<Object?>([
-        activeClient.fetchUpnpRules().catchError((_) => const <UpnpRule>[]),
+        activeClient.fetchUpnpRules().catchError((_) => prevRules),
         activeClient
             .fetchUpnpConfig()
-            .catchError((_) => prevUpnp ?? const UpnpConfig()),
+            .then<Object?>((v) => v)
+            .catchError((_) => prevUpnp),
       ]);
       if (_disposed || gen != _sessionGen) return;
       upnpRules = results[0]! as List<UpnpRule>;
