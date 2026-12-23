@@ -22,6 +22,7 @@ import 'connections_view.dart';
 import 'network_view.dart';
 import 'openclash/flclash_components.dart';
 import 'ports_page.dart';
+import 'prism_service_page.dart';
 import 'realtime_stats_page.dart';
 import 'settings_view.dart';
 
@@ -92,7 +93,9 @@ class _DashboardViewState extends State<DashboardView> {
       final wantsProxyCard =
           store.dashboardCards.contains(DashboardCardId.openclash) ||
           store.dashboardCards.contains(DashboardCardId.passwall) ||
-          store.dashboardCards.contains(DashboardCardId.homeproxy);
+          store.dashboardCards.contains(DashboardCardId.homeproxy) ||
+          store.dashboardCards.contains(DashboardCardId.prismRs) ||
+          store.dashboardCards.contains(DashboardCardId.prismLite);
       if (wantsProxyCard) {
         if (!store.appsEverLoaded && !store.loadingApps) {
           unawaited(store.refreshApps());
@@ -564,6 +567,14 @@ class _DashboardViewState extends State<DashboardView> {
         listenable: store.appsRevision,
         builder: (context, _) => _buildHomeProxyMiniCard(context, store),
       ),
+      DashboardCardId.prismRs => ListenableBuilder(
+        listenable: store.appsRevision,
+        builder: (context, _) => _buildPrismRsMiniCard(context, store),
+      ),
+      DashboardCardId.prismLite => ListenableBuilder(
+        listenable: store.appsRevision,
+        builder: (context, _) => _buildPrismLiteMiniCard(context, store),
+      ),
     };
   }
 
@@ -982,6 +993,52 @@ class _DashboardViewState extends State<DashboardView> {
       onControl: (a) =>
           _runProxyAction('homeproxy', () => store.controlHomeProxy(a)),
       openBuilder: (_, _) => HomeProxyPage(store: store),
+    );
+  }
+
+  Widget _buildPrismRsMiniCard(BuildContext context, RouterStore store) {
+    final rs = store.prismRs;
+    final cleanVer = rs.version.trim().replaceFirst(RegExp(r'^v'), '');
+    return _NodeProxyMiniCard(
+      icon: const PrismRsBrandIcon(size: 24, radius: 7),
+      title: 'Prism RS',
+      notInstalledHint: '当前路由器未检测到 Prism RS 插件',
+      installed: rs.installed,
+      running: rs.running,
+      busy: _busyProxyKeys.contains('prismRs'),
+      primaryPill: '模式 ${rs.modeLabel}',
+      secondaryPill: cleanVer.isNotEmpty ? '版本 $cleanVer' : null,
+      nodeTitle: rs.profileName.isNotEmpty
+          ? '配置 ${rs.profileName}'
+          : '混合端口 ${rs.mixedPort}',
+      nodeSubtitle: '混合端口 ${rs.mixedPort} · DNS ${rs.dnsPort}',
+      onControl: (a) => _runProxyAction('prismRs', () => store.controlPrismRs(a)),
+      openBuilder: (_, _) =>
+          PrismServicePage(store: store, kind: PrismServiceKind.rs),
+    );
+  }
+
+  Widget _buildPrismLiteMiniCard(BuildContext context, RouterStore store) {
+    final lite = store.prismLite;
+    final cleanVer = lite.version.trim().replaceFirst(RegExp(r'^v'), '');
+    final cycle = lite.intervalHours > 0 ? '${lite.intervalHours}h' : '未设置';
+    return _NodeProxyMiniCard(
+      icon: const PrismLiteBrandIcon(size: 24, radius: 7),
+      title: 'Prism RS Lite',
+      notInstalledHint: '当前路由器未检测到 Prism RS Lite 插件',
+      installed: lite.installed,
+      running: lite.running,
+      busy: _busyProxyKeys.contains('prismLite'),
+      primaryPill: '周期 $cycle',
+      secondaryPill: cleanVer.isNotEmpty ? '版本 $cleanVer' : null,
+      nodeTitle: lite.targetLabel.isNotEmpty
+          ? '目标 ${lite.targetLabel}'
+          : '未设置测速目标',
+      nodeSubtitle: '低速跳过 ${lite.skipLabel}',
+      onControl: (a) =>
+          _runProxyAction('prismLite', () => store.controlPrismLite(a)),
+      openBuilder: (_, _) =>
+          PrismServicePage(store: store, kind: PrismServiceKind.lite),
     );
   }
 
@@ -1988,6 +2045,8 @@ class _EditableBentoBoardState extends State<_EditableBentoBoard>
     DashboardCardId.openclash => 214,
     DashboardCardId.passwall => 206,
     DashboardCardId.homeproxy => 206,
+    DashboardCardId.prismRs => 206,
+    DashboardCardId.prismLite => 206,
     _ => 124,
   };
 
@@ -2286,6 +2345,8 @@ class _AddDashboardCardSheet extends StatelessWidget {
     DashboardCardId.openclash => AppIcons.openclash,
     DashboardCardId.passwall => AppIcons.globe,
     DashboardCardId.homeproxy => AppIcons.homeProxy,
+    DashboardCardId.prismRs => AppIcons.shield,
+    DashboardCardId.prismLite => AppIcons.bolt,
   };
 
   @override
@@ -2417,6 +2478,14 @@ class _AddCardOptionTile extends StatelessWidget {
                     radius: 7,
                   ),
                   DashboardCardId.homeproxy => const HomeProxyBrandIcon(
+                    size: 24,
+                    radius: 7,
+                  ),
+                  DashboardCardId.prismRs => const PrismRsBrandIcon(
+                    size: 24,
+                    radius: 7,
+                  ),
+                  DashboardCardId.prismLite => const PrismLiteBrandIcon(
                     size: 24,
                     radius: 7,
                   ),

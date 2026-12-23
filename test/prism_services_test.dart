@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maofan_router/data/demo_router_backend.dart';
+import 'package:maofan_router/data/models.dart';
 import 'package:maofan_router/data/prefs_store.dart';
 import 'package:maofan_router/data/router_store.dart';
 import 'package:maofan_router/data/ubus_client.dart';
@@ -119,6 +120,16 @@ void main() {
         final liteStarted = await store.controlPrismLite('start');
         expect(liteStarted.ok, isTrue);
         expect(store.prismLite.running, isTrue);
+
+        // Home dashboard catalog exposes both Prism cards for "添加卡片".
+        expect(
+          store.availableDashboardCards,
+          containsAll([DashboardCardId.prismRs, DashboardCardId.prismLite]),
+        );
+        await store.addDashboardCard(DashboardCardId.prismRs);
+        await store.addDashboardCard(DashboardCardId.prismLite);
+        expect(store.dashboardCards, contains(DashboardCardId.prismRs));
+        expect(store.dashboardCards, contains(DashboardCardId.prismLite));
 
         // Logout clears cached summaries.
         await store.logout();

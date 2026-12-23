@@ -2905,7 +2905,11 @@ class RouterStore extends ChangeNotifier {
     dashboardCards = [...dashboardCards, id];
     dashboardLayoutRevision.value++;
     await _saveDashboardCards();
-    if ((id == DashboardCardId.openclash || id == DashboardCardId.passwall) &&
+    if ((id == DashboardCardId.openclash ||
+            id == DashboardCardId.passwall ||
+            id == DashboardCardId.homeproxy ||
+            id == DashboardCardId.prismRs ||
+            id == DashboardCardId.prismLite) &&
         loggedIn) {
       if (!appsEverLoaded) {
         unawaited(refreshApps());

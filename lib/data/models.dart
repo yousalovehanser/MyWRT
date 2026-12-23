@@ -2521,7 +2521,9 @@ enum DashboardCardId {
   ports('ports', '网口与加速', false),
   openclash('openclash', 'OpenClash', false),
   passwall('passwall', 'PassWall', false),
-  homeproxy('homeproxy', 'HomeProxy', false);
+  homeproxy('homeproxy', 'HomeProxy', false),
+  prismRs('prismRs', 'Prism RS', false),
+  prismLite('prismLite', 'Prism RS Lite', false);
 
   const DashboardCardId(this.key, this.label, this.isHalf);
   final String key;
