@@ -408,14 +408,18 @@ class UbusClient {
     final trimmed = rawMsg.trim();
     return switch (code) {
       -32000 =>
-        trimmed.isEmpty || trimmed.toLowerCase() == 'object not found'
-            ? '未找到接口对象 $obj (-32000)'
-            : '接口调用失败：$trimmed ($obj.$method, -32000)',
+        obj == 'maofan'
+            ? '未找到 maofan 接口：当前路由器未安装或未启用 MaoFan 插件'
+            : (trimmed.isEmpty || trimmed.toLowerCase() == 'object not found'
+                  ? '未找到接口对象 $obj (-32000)'
+                  : '接口调用失败：$trimmed ($obj.$method, -32000)'),
       -32001 => '无效的 RPC 命令 ($obj.$method, -32001)',
       -32002 => '登录会话已失效，请重新验证 (-32002)',
       -32003 => 'RPC 参数无效 ($obj.$method, -32003)',
       -32600 => 'JSON-RPC 请求格式无效 (-32600)',
-      -32601 => '路由器不支持方法 $obj.$method (-32601)',
+      -32601 => obj == 'maofan'
+          ? '当前路由器 MaoFan 未提供方法 $method，请升级 MaoFan 插件'
+          : '路由器不支持方法 $obj.$method (-32601)',
       -32602 => 'RPC 请求参数无效 ($obj.$method, -32602)',
       -32603 => '路由器 uBus 内部错误 ($obj.$method, -32603)',
       -32700 => '路由器解析请求数据失败 (-32700)',
@@ -427,12 +431,16 @@ class UbusClient {
     return switch (status) {
       1 => '无效的 RPC 命令 ($obj.$method, ubus $status)',
       2 => '参数格式无效 ($obj.$method, ubus $status)',
-      3 => '路由器不支持方法 $obj.$method (ubus $status)',
+      3 => obj == 'maofan'
+          ? '当前路由器 MaoFan 未提供方法 $method，请升级 MaoFan 插件'
+          : '路由器不支持方法 $obj.$method (ubus $status)',
       4 => obj == 'uci'
           ? 'UCI 配置项不存在 ($obj.$method, ubus $status)'
           : (obj == 'file'
                 ? '目标文件不存在 ($obj.$method, ubus $status)'
-                : '未找到接口对象 $obj (ubus $status)'),
+                : (obj == 'maofan'
+                      ? '未找到 maofan 接口：当前路由器未安装或未启用 MaoFan 插件'
+                      : '未找到接口对象 $obj (ubus $status)')),
       5 => '路由器未返回目标数据 ($obj.$method, ubus $status)',
       6 => obj == 'file'
           ? 'rpcd 未授权直接访问该文件路径 ($obj.$method, ubus $status)'
@@ -1629,13 +1637,16 @@ class UbusClient {
         message: msg,
       );
     } on UbusException catch (e) {
-      if (e.code == 3 || e.code == 4) {
+      if (isMissingObjectCode(e.code)) {
+        final objectMissing = e.code == 4 || e.code == -32000;
         return (
           ok: false,
           started: false,
           running: false,
           unsupported: true,
-          message: '当前路由器上的 MaoFan 版本尚未内置在线升级接口（需 v1.2.0+）',
+          message: objectMissing
+              ? '当前路由器未安装 MaoFan 插件，可通过 SSH 一键安装/升级'
+              : '当前路由器上的 MaoFan 版本尚未内置在线升级接口（需 v1.2.0+）',
         );
       }
       return (
@@ -1654,12 +1665,12 @@ class UbusClient {
       final res = await call('maofan', 'upgrade_status', const {});
       return MaofanUpgradeStatus.fromJson(res);
     } on UbusException catch (e) {
-      if (e.code == 3 || e.code == 4) {
+      if (isMissingObjectCode(e.code)) {
         return const MaofanUpgradeStatus(
           ok: false,
           state: 'idle',
           unsupported: true,
-          message: '当前路由器 MaoFan 未提供在线升级接口（需 v1.2.0+）',
+          message: '当前路由器未安装 MaoFan 插件或 MaoFan 未提供在线升级接口',
         );
       }
       rethrow;
@@ -1821,12 +1832,15 @@ class UbusClient {
         error: asStr(res['error']) ?? '导出配置失败',
       );
     } on UbusException catch (e) {
-      if (e.code == 3 || e.code == 4 || e.code == -32601 || e.code == -32000) {
+      if (isMissingObjectCode(e.code)) {
+        final objectMissing = e.code == 4 || e.code == -32000;
         return (
           ok: false,
           unsupported: true,
           payload: null,
-          error: '当前路由器 MaoFan 版本不支持配置导出（需 v1.3.0+）',
+          error: objectMissing
+              ? '当前路由器未安装 MaoFan 插件，无法导出配置'
+              : '当前路由器 MaoFan 版本不支持配置导出（需 v1.3.0+）',
         );
       }
       rethrow;
@@ -1853,13 +1867,16 @@ class UbusClient {
         error: asStr(res['error']),
       );
     } on UbusException catch (e) {
-      if (e.code == 3 || e.code == 4 || e.code == -32601 || e.code == -32000) {
+      if (isMissingObjectCode(e.code)) {
+        final objectMissing = e.code == 4 || e.code == -32000;
         return (
           ok: false,
           unsupported: true,
           importedDevices: 0,
           updatedSettings: false,
-          error: '当前路由器 MaoFan 版本不支持配置恢复（需 v1.3.0+）',
+          error: objectMissing
+              ? '当前路由器未安装 MaoFan 插件，无法恢复配置'
+              : '当前路由器 MaoFan 版本不支持配置恢复（需 v1.3.0+）',
         );
       }
       rethrow;

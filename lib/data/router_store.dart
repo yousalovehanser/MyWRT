@@ -150,10 +150,18 @@ class RouterStore extends ChangeNotifier {
   // MyWRT App Update state
   bool autoCheckAppUpdate = true;
   bool checkingAppUpdate = false;
+  bool downloadingAppUpdate = false;
+  int appUpdateDownloaded = 0;
+  int appUpdateTotal = 0;
   AppReleaseInfo? latestAppRelease;
   String? appUpdateCheckError;
   DateTime? lastAppUpdateCheckedAt;
+  String deviceAbi = '';
   bool _appAutoUpdateCheckedThisRun = false;
+
+  bool get supportsInAppUpdate => prefs.isNativeAvailable;
+  double? get appUpdateDownloadProgress =>
+      appUpdateTotal > 0 ? (appUpdateDownloaded / appUpdateTotal).clamp(0.0, 1.0) : null;
 
   bool get hasAppUpdate =>
       latestAppRelease != null &&
@@ -589,6 +597,7 @@ class RouterStore extends ChangeNotifier {
     final pkgInfo = await prefs.getPackageInfo();
     appVersionName = pkgInfo.versionName;
     appBuildNumber = pkgInfo.versionCode;
+    deviceAbi = await prefs.getAbi();
     autoCheckAppUpdate = prefs.getBool('autoCheckAppUpdate', fallback: true);
     await AppLogger.instance.init(prefs, appVersion: appVersionLabel);
 
@@ -2482,6 +2491,22 @@ class RouterStore extends ChangeNotifier {
 
   // ==================== Actions ====================
 
+  String _friendlyMaofanError(Object e, String action) {
+    if (e is UbusException && e.message.toLowerCase().contains('maofan')) {
+      if (UbusClient.isMissingObjectCode(e.code)) {
+        if (e.code == 4 || e.code == -32000) {
+          if (!maofanMissing) {
+            maofanMissing = true;
+            _bumpApp();
+          }
+          return '当前路由器未安装或未启用 MaoFan 插件，无法$action';
+        }
+        return '当前路由器 MaoFan 版本不支持$action，请升级 MaoFan 插件';
+      }
+    }
+    return e.toString();
+  }
+
   Future<ActionResult> triggerNatTest() async {
     try {
       if (lusionCompat) {
@@ -2507,7 +2532,7 @@ class RouterStore extends ChangeNotifier {
       }
       return (ok: false, message: res.reason ?? 'NAT 探测正在进行中');
     } catch (e) {
-      return (ok: false, message: e.toString());
+      return (ok: false, message: _friendlyMaofanError(e, '执行 NAT 检测'));
     }
   }
 
@@ -2530,11 +2555,25 @@ class RouterStore extends ChangeNotifier {
       }
       return (ok: false, message: res.error ?? '保存失败');
     } catch (e) {
-      return (ok: false, message: e.toString());
+      return (ok: false, message: _friendlyMaofanError(e, '保存设备信息'));
     }
   }
 
-  Future<StaticIpResponse> loadStaticIp(String mac) => client.getStaticIp(mac);
+  Future<StaticIpResponse> loadStaticIp(String mac) async {
+    try {
+      return await client.getStaticIp(mac);
+    } catch (e) {
+      if (e is UbusException && e.message.toLowerCase().contains('maofan')) {
+        if (UbusClient.isMissingObjectCode(e.code) &&
+            (e.code == 4 || e.code == -32000) &&
+            !maofanMissing) {
+          maofanMissing = true;
+          _bumpApp();
+        }
+      }
+      rethrow;
+    }
+  }
 
   Future<ActionResult> saveStaticIp({
     required String mac,
@@ -2564,7 +2603,7 @@ class RouterStore extends ChangeNotifier {
       }
       return (ok: false, message: res.error ?? '操作失败');
     } catch (e) {
-      return (ok: false, message: e.toString());
+      return (ok: false, message: _friendlyMaofanError(e, '设置静态 IP'));
     }
   }
 
@@ -2773,7 +2812,7 @@ class RouterStore extends ChangeNotifier {
       }
       return (ok: false, message: res.error ?? '保存失败');
     } catch (e) {
-      return (ok: false, message: e.toString());
+      return (ok: false, message: _friendlyMaofanError(e, '保存 MaoFan 配置'));
     }
   }
 
@@ -3272,6 +3311,79 @@ class RouterStore extends ChangeNotifier {
     }
   }
 
+  /// Downloads the release APK matching the device ABI and opens the Android
+  /// package installer. Progress is exposed via [appUpdateDownloaded] /
+  /// [appUpdateTotal] and [downloadingAppUpdate].
+  Future<ActionResult> downloadAndInstallAppUpdate() async {
+    final release = latestAppRelease;
+    final url = release?.apkDownloadUrl?.trim() ?? '';
+    if (release == null || url.isEmpty) {
+      return (ok: false, message: '没有可用的安装包下载链接');
+    }
+    if (downloadingAppUpdate) {
+      return (ok: false, message: '更新正在下载，请稍候');
+    }
+    if (!prefs.isNativeAvailable) {
+      final opened = await prefs.openUrl(release.htmlUrl);
+      return (
+        ok: opened,
+        message: opened ? '已在浏览器打开下载页' : '当前环境不支持应用内更新',
+      );
+    }
+    downloadingAppUpdate = true;
+    appUpdateDownloaded = 0;
+    appUpdateTotal = 0;
+    _bumpApp();
+    try {
+      final fileName =
+          'MyWRT-Lusion-${release.version}-${_updateAbiTag(deviceAbi)}.apk';
+      final path = await prefs.downloadApk(
+        url: url,
+        fileName: fileName,
+        onProgress: (downloaded, total) {
+          if (_disposed) return;
+          appUpdateDownloaded = downloaded;
+          appUpdateTotal = total;
+          _bumpApp();
+        },
+      );
+      if (path == null || path.isEmpty) {
+        return (ok: false, message: '安装包下载失败，请稍后重试');
+      }
+      final status = await prefs.installApk(path);
+      if (status == 'ok') {
+        return (ok: true, message: '安装包已下载，正在打开系统安装程序');
+      }
+      if (status == 'permission') {
+        return (
+          ok: false,
+          message: '请在系统设置中允许 MyWRT 安装应用，返回后再次点击“立即更新”',
+        );
+      }
+      if (status == 'unsupported') {
+        return (ok: false, message: '当前环境不支持应用内安装，请前往发布页下载');
+      }
+      if (status.startsWith('error:')) {
+        return (ok: false, message: '无法打开安装程序：${status.substring(6)}');
+      }
+      return (ok: false, message: '下载的安装包不存在，请重试');
+    } catch (e) {
+      final msg = e.toString().replaceFirst(RegExp(r'^Bad state:\s*'), '');
+      return (ok: false, message: '应用内更新失败：$msg');
+    } finally {
+      downloadingAppUpdate = false;
+      _bumpApp();
+    }
+  }
+
+  static String _updateAbiTag(String abi) {
+    final a = abi.trim().toLowerCase();
+    if (a.contains('arm64')) return 'arm64-v8a';
+    if (a.contains('armeabi')) return 'armeabi-v7a';
+    if (a.contains('x86_64') || a.contains('x64')) return 'x86_64';
+    return 'arm64-v8a';
+  }
+
   Future<AppReleaseInfo?> _fetchLatestAppRelease() async {
     final http = HttpClient()
       ..connectionTimeout = const Duration(seconds: 7)
@@ -3305,17 +3417,24 @@ class RouterStore extends ChangeNotifier {
           .where((l) => l.isNotEmpty)
           .take(8)
           .toList();
+      final abi = deviceAbi.trim().toLowerCase();
       String? apkUrl;
+      String? fallbackArm64;
+      String? fallbackAny;
       for (final asset in asList(m['assets'])) {
         if (asset is! Map) continue;
         final am = asMap(asset);
         final aName = (asStr(am['name']) ?? '').toLowerCase();
         final aUrl = asStr(am['browser_download_url']) ?? '';
-        if (aName.endsWith('.apk') && aUrl.isNotEmpty) {
+        if (!aName.endsWith('.apk') || aUrl.isEmpty) continue;
+        if (abi.isNotEmpty && aName.contains(abi)) {
           apkUrl = aUrl;
           break;
         }
+        if (aName.contains('arm64-v8a')) fallbackArm64 ??= aUrl;
+        fallbackAny ??= aUrl;
       }
+      apkUrl ??= fallbackArm64 ?? fallbackAny;
       return AppReleaseInfo(
         version: version,
         tagName: tagName,

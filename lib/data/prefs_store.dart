@@ -8,8 +8,8 @@ class PrefsStore {
   PrefsStore.inMemory() : _nativeAvailable = false;
 
   static const _channel = MethodChannel('maofan_router/prefs');
-  static const fallbackVersionName = '1.7.0.261223.5';
-  static const fallbackBuildNumber = 29;
+  static const fallbackVersionName = '1.7.0.261223.6';
+  static const fallbackBuildNumber = 30;
 
   final Map<String, Object?> _cache = {};
   final Map<String, String> _secrets = {};
@@ -200,6 +200,69 @@ class PrefsStore {
       return ok ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Returns the device's primary ABI (e.g. `arm64-v8a`, `armeabi-v7a`,
+  /// `x86_64`) so the updater can pick the matching APK asset.
+  Future<String> getAbi() async {
+    if (!_nativeAvailable) return '';
+    try {
+      final abi = await _channel.invokeMethod<String>('getAbi');
+      return (abi ?? '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Downloads an APK to the app cache using the native HTTP stack and reports
+  /// progress through [onProgress]. Returns the absolute local path.
+  Future<String?> downloadApk({
+    required String url,
+    required String fileName,
+    void Function(int downloaded, int total)? onProgress,
+  }) async {
+    if (!_nativeAvailable) return null;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'updateProgress') {
+        final args = call.arguments;
+        if (args is Map) {
+          final downloaded = args['downloaded'];
+          final total = args['total'];
+          onProgress?.call(
+            downloaded is num ? downloaded.toInt() : 0,
+            total is num ? total.toInt() : 0,
+          );
+        }
+      }
+      return null;
+    });
+    try {
+      final path = await _channel.invokeMethod<String>('downloadApk', {
+        'url': url,
+        'fileName': fileName,
+      });
+      return (path == null || path.isEmpty) ? null : path;
+    } on PlatformException catch (e) {
+      throw StateError(e.message ?? '下载失败');
+    } finally {
+      _channel.setMethodCallHandler(null);
+    }
+  }
+
+  /// Opens the Android package installer for a downloaded APK.
+  /// Returns `ok`, `permission` (settings page opened), `missing` or `error:…`.
+  Future<String> installApk(String path) async {
+    if (!_nativeAvailable) return 'unsupported';
+    try {
+      final status = await _channel.invokeMethod<String>('installApk', {
+        'path': path,
+      });
+      return status ?? 'missing';
+    } on PlatformException catch (e) {
+      return 'error:${e.message ?? '安装失败'}';
+    } catch (e) {
+      return 'error:$e';
     }
   }
 }

@@ -407,6 +407,27 @@ class AboutPage extends StatelessWidget {
     );
   }
 
+  Future<void> _installUpdate(BuildContext context) async {
+    final res = await store.downloadAndInstallAppUpdate();
+    if (!context.mounted) return;
+    showToast(
+      context,
+      res.message,
+      level: res.ok ? ui.BannerLevel.success : ui.BannerLevel.error,
+    );
+  }
+
+  String _updateButtonLabel() {
+    if (!store.downloadingAppUpdate) {
+      return store.supportsInAppUpdate ? '立即更新' : '前往下载';
+    }
+    final progress = store.appUpdateDownloadProgress;
+    if (progress != null && progress > 0) {
+      return '下载中 ${(progress * 100).round()}%';
+    }
+    return store.appUpdateTotal > 0 ? '连接下载服务器…' : '下载中…';
+  }
+
   Widget _buildUpdateCard(BuildContext context) {
     final cs = context.colorScheme;
     final latest = store.latestAppRelease;
@@ -574,30 +595,52 @@ class AboutPage extends StatelessWidget {
                     children: [
                       Expanded(
                         child: ui.FilledButton(
-                          onPressed: () => unawaited(
-                            _openExternalLink(
-                              context,
-                              store,
-                              latest.apkDownloadUrl ?? latest.htmlUrl,
-                              label: '安装包下载链接',
-                            ),
-                          ),
-                          child: const Text('前往下载'),
+                          onPressed: store.downloadingAppUpdate
+                              ? null
+                              : () => unawaited(
+                                  store.supportsInAppUpdate &&
+                                          latest.apkDownloadUrl != null
+                                      ? _installUpdate(context)
+                                      : _openExternalLink(
+                                          context,
+                                          store,
+                                          latest.apkDownloadUrl ?? latest.htmlUrl,
+                                          label: '安装包下载链接',
+                                        ),
+                                ),
+                          child: Text(_updateButtonLabel()),
                         ),
                       ),
                       ui.TonalButton(
                         label: '发布页',
-                        onPressed: () => unawaited(
-                          _openExternalLink(
-                            context,
-                            store,
-                            latest.htmlUrl,
-                            label: '发布页链接',
-                          ),
-                        ),
+                        onPressed: store.downloadingAppUpdate
+                            ? null
+                            : () => unawaited(
+                                _openExternalLink(
+                                  context,
+                                  store,
+                                  latest.htmlUrl,
+                                  label: '发布页链接',
+                                ),
+                              ),
                       ),
                     ],
                   ),
+                  if (store.downloadingAppUpdate) ...[
+                    ui.LinearProgressIndicator(
+                      minHeight: 4,
+                      value: store.appUpdateDownloadProgress,
+                    ),
+                    Text(
+                      store.appUpdateTotal > 0
+                          ? '正在下载安装包 ${(store.appUpdateDownloaded / 1024 / 1024).toStringAsFixed(1)} / ${(store.appUpdateTotal / 1024 / 1024).toStringAsFixed(1)} MB'
+                          : '正在下载安装包…',
+                      style: ui.AppTextStyle.caption2
+                          .of(context)
+                          .toTabular
+                          .copyWith(color: cs.onSurfaceVariant),
+                    ),
+                  ],
                 ],
               ),
             ),

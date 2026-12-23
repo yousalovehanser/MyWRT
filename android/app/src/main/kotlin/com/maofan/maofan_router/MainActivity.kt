@@ -1,6 +1,7 @@
 package com.maofan.maofan_router
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
@@ -8,17 +9,21 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.WindowManager
 import androidx.core.view.WindowCompat
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -101,7 +106,8 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         val prefs = applicationContext.getSharedPreferences("maofan_router_prefs", Context.MODE_PRIVATE)
         val secretPrefs = applicationContext.getSharedPreferences("maofan_router_secrets", Context.MODE_PRIVATE)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        channel
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getAll" -> {
@@ -248,6 +254,138 @@ class MainActivity : FlutterActivity() {
                             } catch (_: Exception) {
                                 result.success(false)
                             }
+                        }
+                    }
+                    "getAbi" -> {
+                        val abis = Build.SUPPORTED_ABIS
+                        result.success(if (abis.isNotEmpty()) abis[0] else "")
+                    }
+                    "downloadApk" -> {
+                        val urlStr = call.argument<String>("url")
+                        val fileName = call.argument<String>("fileName") ?: "update.apk"
+                        if (urlStr.isNullOrBlank()) {
+                            result.error("ARG", "Missing url", null)
+                            return@setMethodCallHandler
+                        }
+                        Thread {
+                            var conn: HttpURLConnection? = null
+                            try {
+                                val dir = File(cacheDir, "updates").apply { mkdirs() }
+                                dir.listFiles()?.forEach { if (it.isFile) it.delete() }
+                                val safe = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                val apkName = if (safe.lowercase().endsWith(".apk")) safe else "$safe.apk"
+                                val dest = File(dir, apkName)
+                                val tmp = File(dir, "$apkName.part")
+                                var currentUrl = URL(urlStr)
+                                var redirects = 0
+                                while (true) {
+                                    conn = (currentUrl.openConnection() as HttpURLConnection).apply {
+                                        instanceFollowRedirects = false
+                                        connectTimeout = 15000
+                                        readTimeout = 30000
+                                        setRequestProperty("User-Agent", "MyWRT-Android-Updater")
+                                        setRequestProperty("Accept", "application/octet-stream")
+                                    }
+                                    val code = conn.responseCode
+                                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                                        val loc = conn.getHeaderField("Location")
+                                        conn.disconnect()
+                                        if (loc.isNullOrBlank()) {
+                                            throw IllegalStateException("重定向地址为空")
+                                        }
+                                        redirects += 1
+                                        if (redirects > 6) {
+                                            throw IllegalStateException("重定向次数过多")
+                                        }
+                                        currentUrl = URL(loc)
+                                        continue
+                                    }
+                                    if (code != 200) {
+                                        throw IllegalStateException("HTTP $code")
+                                    }
+                                    break
+                                }
+                                val activeConn = conn ?: throw IllegalStateException("连接失败")
+                                val total = activeConn.contentLengthLong
+                                var downloaded = 0L
+                                var lastReport = 0L
+                                activeConn.inputStream.use { input ->
+                                    FileOutputStream(tmp).use { out ->
+                                        val buf = ByteArray(65536)
+                                        while (true) {
+                                            val n = input.read(buf)
+                                            if (n <= 0) break
+                                            out.write(buf, 0, n)
+                                            downloaded += n
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastReport >= 300) {
+                                                lastReport = now
+                                                runOnUiThread {
+                                                    channel.invokeMethod(
+                                                        "updateProgress",
+                                                        mapOf(
+                                                            "downloaded" to downloaded,
+                                                            "total" to total,
+                                                        ),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (tmp.length() < 1024) {
+                                    tmp.delete()
+                                    throw IllegalStateException("安装包内容异常")
+                                }
+                                if (dest.exists()) dest.delete()
+                                if (!tmp.renameTo(dest)) {
+                                    tmp.copyTo(dest, overwrite = true)
+                                    tmp.delete()
+                                }
+                                runOnUiThread { result.success(dest.absolutePath) }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    result.error("DOWNLOAD", e.message ?: "下载失败", null)
+                                }
+                            } finally {
+                                conn?.disconnect()
+                            }
+                        }.start()
+                    }
+                    "installApk" -> {
+                        val path = call.argument<String>("path")
+                        if (path.isNullOrBlank() || !File(path).exists()) {
+                            result.success("missing")
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                !packageManager.canRequestPackageInstalls()
+                            ) {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName"),
+                                )
+                                startActivity(intent)
+                                result.success("permission")
+                            } else {
+                                val apkFile = File(path)
+                                val uri = FileProvider.getUriForFile(
+                                    this,
+                                    "$packageName.fileprovider",
+                                    apkFile,
+                                )
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, "application/vnd.android.package-archive")
+                                    clipData = ClipData.newRawUri("apk", uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                                result.success("ok")
+                            }
+                        } catch (e: Exception) {
+                            result.success("error:${e.message ?: "无法打开安装程序"}")
                         }
                     }
                     else -> result.notImplemented()
