@@ -1532,14 +1532,17 @@ class _DashboardViewState extends State<DashboardView> {
       detailRows.add(row);
     }
 
-    final isDefaultRoute =
-        wan?.isDefaultRoute == true || snap.wan.isDefaultRoute == true;
-    final isBypass = wan?.bypass == true || snap.wan.bypass == true;
+    final isDefaultRoute = wan != null
+        ? wan.isDefaultRoute
+        : snap.wan.isDefaultRoute;
+    final isBypass = wan != null ? wan.bypass : snap.wan.bypass;
+    final wanIsUp = wan != null ? wan.up : snap.wan.up;
     final shellLabel = wan?.label ?? wan?.name ?? snap.wan.name;
+    final showBypassUplink = isBypass && isDefaultRoute && wanIsUp;
     final roleTags = <String>[
-      if (isBypass) '旁路由上联',
-      if (isDefaultRoute && (wan?.up ?? snap.wan.up)) '默认路由',
-      if (isDefaultRoute && (wan?.up ?? snap.wan.up)) '上行链路',
+      if (showBypassUplink) '旁路由上联',
+      if (isDefaultRoute) '默认路由',
+      if (showBypassUplink) '上行链路',
     ];
     if (isDefaultRoute) {
       addDetailRow(
@@ -1637,7 +1640,7 @@ class _DashboardViewState extends State<DashboardView> {
               subtitle: [
                 shellLabel,
                 if (isDefaultRoute) '默认路由',
-                if (isDefaultRoute && (wan?.up ?? snap.wan.up)) '上行链路',
+                if (showBypassUplink) '上行链路',
                 proto,
               ].join(' · '),
               glyph: AppIcons.globe,

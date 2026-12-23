@@ -3,7 +3,7 @@ import 'package:maofan_router/data/models.dart';
 import 'package:maofan_router/data/uplink_detect.dart';
 
 void main() {
-  test('bypass router LAN interface with default route is detected as uplink', () {
+  test('bypass router LAN interface with default route is detected as bypass', () {
     final lan = NetworkInterfaceDetail.fromJson({
       'interface': 'lan',
       'proto': 'static',
@@ -43,43 +43,142 @@ void main() {
       'lan2': const NetworkDeviceStatus(
         name: 'lan2',
         up: true,
-        carrier: false,
+        carrier: true,
       ),
     };
-    final ports = computeUplinkPortNames(
-      interfaces: [lan, wan],
-      devices: devices,
+    final ifaces = [lan, wan];
+    expect(detectUplinkMode(ifaces), UplinkMode.bypass);
+    // Without gateway MAC resolution two active members are ambiguous: do not
+    // label every plugged-in LAN port as uplink.
+    expect(
+      computeUplinkPortNames(interfaces: ifaces, devices: devices),
+      isEmpty,
     );
-    expect(ports, {'lan1'});
+    expect(
+      computeUplinkPortNames(
+        interfaces: ifaces,
+        devices: devices,
+        bypassPort: 'lan1',
+      ),
+      {'lan1'},
+    );
     expect(
       uplinkLabelsForPort(
         portName: 'lan1',
-        interfaces: [lan, wan],
+        interfaces: ifaces,
         devices: devices,
+        bypassPort: 'lan1',
       ),
       ['LAN'],
     );
+    expect(
+      uplinkLabelsForPort(
+        portName: 'lan2',
+        interfaces: ifaces,
+        devices: devices,
+        bypassPort: 'lan1',
+      ),
+      isEmpty,
+    );
   });
 
-  test('main router WAN pppoe resolves uplink to pon port', () {
+  test('bypass router marks the only active LAN member when unresolved', () {
+    final lan = NetworkInterfaceDetail.fromJson({
+      'interface': 'lan',
+      'proto': 'static',
+      'up': true,
+      'device': 'br-lan',
+      'l3_device': 'br-lan',
+      'route': [
+        {'target': '0.0.0.0', 'mask': 0, 'nexthop': '192.168.2.1'},
+      ],
+    });
+    final devices = {
+      'br-lan': const NetworkDeviceStatus(
+        name: 'br-lan',
+        up: true,
+        carrier: true,
+        bridgeMembers: ['lan1', 'lan2'],
+      ),
+      'lan1': const NetworkDeviceStatus(
+        name: 'lan1',
+        up: true,
+        carrier: true,
+      ),
+      'lan2': const NetworkDeviceStatus(
+        name: 'lan2',
+        up: true,
+        carrier: false,
+      ),
+    };
+    expect(
+      computeUplinkPortNames(interfaces: [lan], devices: devices),
+      {'lan1'},
+    );
+  });
+
+  test('main router picks lowest metric WAN and only marks its parent port', () {
     final wan = NetworkInterfaceDetail.fromJson({
       'interface': 'wan',
       'proto': 'pppoe',
       'up': true,
+      'metric': 1,
       'device': 'pon',
       'l3_device': 'pppoe-wan',
       'route': [
         {'target': '0.0.0.0', 'mask': 0, 'nexthop': '100.64.0.1'},
       ],
     });
+    final wan2 = NetworkInterfaceDetail.fromJson({
+      'interface': 'wan2',
+      'proto': 'pppoe',
+      'up': true,
+      'metric': 10,
+      'device': 'pon2',
+      'l3_device': 'pppoe-wan2',
+      'route': [
+        {'target': '0.0.0.0', 'mask': 0, 'nexthop': '100.64.0.2'},
+      ],
+    });
     final devices = {
       'pon': const NetworkDeviceStatus(name: 'pon', up: true, carrier: true),
+      'pon2': const NetworkDeviceStatus(name: 'pon2', up: true, carrier: true),
       'lan1': const NetworkDeviceStatus(name: 'lan1', up: true, carrier: true),
     };
+    // Interface order reversed on purpose: metric must win, not list order.
+    final ifaces = [wan2, wan];
+    expect(primaryUplinkInterface(ifaces)?.name, 'wan');
+    expect(detectUplinkMode(ifaces), UplinkMode.dialup);
     expect(
-      computeUplinkPortNames(interfaces: [wan], devices: devices),
+      computeUplinkPortNames(interfaces: ifaces, devices: devices),
       {'pon'},
     );
+    expect(
+      uplinkLabelsForPort(
+        portName: 'pon',
+        interfaces: ifaces,
+        devices: devices,
+      ),
+      ['WAN'],
+    );
+    expect(
+      uplinkLabelsForPort(
+        portName: 'pon2',
+        interfaces: ifaces,
+        devices: devices,
+      ),
+      isEmpty,
+    );
+  });
+
+  test('gatewayMacFromArp parses /proc/net/arp', () {
+    const table = '''
+IP address       HW type     Flags       HW address            Mask     Device
+192.168.2.1      0x1         0x2         ec:cf:70:8b:92:09     *        br-lan
+192.168.2.50     0x1         0x2         00:11:22:33:44:55     *        br-lan
+''';
+    expect(gatewayMacFromArp(table, '192.168.2.1'), 'EC:CF:70:8B:92:09');
+    expect(gatewayMacFromArp(table, '192.168.2.99'), isNull);
   });
 
   test('PortInfo parses uplink marker', () {

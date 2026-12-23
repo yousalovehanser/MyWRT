@@ -240,6 +240,9 @@ class RouterStore extends ChangeNotifier {
   List<WifiConfigItem> wifiConfigs = const [];
   List<NetworkInterfaceDetail> interfaces = const [];
   Map<String, NetworkDeviceStatus> deviceStatuses = const {};
+  String? _bypassUplinkPort;
+  String? _bypassUplinkGateway;
+  DateTime? _bypassUplinkResolvedAt;
   List<UpnpRule> upnpRules = const [];
   UpnpConfig? upnpConfig;
   bool loadingNetwork = false;
@@ -564,29 +567,79 @@ class RouterStore extends ChangeNotifier {
     return s.wans.first;
   }
 
+  /// Router role derived from routing facts (dial-up WAN / WAN / bypass LAN).
+  UplinkMode get uplinkMode => detectUplinkMode(interfaces);
+
   /// Logical interfaces that currently hold an IPv4/IPv6 default route.
   List<NetworkInterfaceDetail> get uplinkInterfaces =>
       interfaces.where((i) => i.isUplink).toList();
 
-  /// Whether [iface] is the main uplink (IPv4 default route preferred).
+  /// Primary default-route interface (IPv4 preferred, lowest metric).
+  NetworkInterfaceDetail? get primaryUplink =>
+      primaryUplinkInterface(interfaces);
+
+  String? get primaryUplinkGateway => primaryUplink?.gateway;
+
+  /// Physical port on a bypass router that leads to the main router gateway.
+  String? get bypassUplinkPort => _bypassUplinkPort;
+
+  /// Whether [iface] is the primary uplink (IPv4 default route preferred,
+  /// lowest metric wins instead of relying on interface list order).
   bool isPrimaryUplink(NetworkInterfaceDetail iface) {
-    if (!iface.isUplink) return false;
-    final links = uplinkInterfaces;
-    if (links.isEmpty) return false;
-    final v4 = links.where((i) => i.hasDefaultRoute4).toList();
-    final primary = v4.isNotEmpty ? v4.first : links.first;
-    return primary.name == iface.name;
+    final primary = primaryUplink;
+    return primary != null && primary.name == iface.name;
   }
 
   /// Physical ports currently carrying the default route ("上行链路").
-  Set<String> get uplinkPortNames =>
-      computeUplinkPortNames(interfaces: interfaces, devices: deviceStatuses);
+  Set<String> get uplinkPortNames => computeUplinkPortNames(
+    interfaces: interfaces,
+    devices: deviceStatuses,
+    bypassPort: _bypassUplinkPort,
+  );
 
   List<String> portUplinkLabels(String portName) => uplinkLabelsForPort(
     portName: portName,
     interfaces: interfaces,
     devices: deviceStatuses,
+    bypassPort: _bypassUplinkPort,
   );
+
+  /// On a bypass router, resolve the gateway MAC's bridge port so only the
+  /// actually connected LAN port is marked as uplink (cached for 60s).
+  Future<void> _resolveBypassUplinkPort(
+    List<NetworkInterfaceDetail> ifaces,
+  ) async {
+    if (detectUplinkMode(ifaces) != UplinkMode.bypass) {
+      _bypassUplinkPort = null;
+      _bypassUplinkGateway = null;
+      _bypassUplinkResolvedAt = null;
+      return;
+    }
+    final gw = (primaryUplinkInterface(ifaces)?.gateway ?? '').trim();
+    if (gw.isEmpty) {
+      _bypassUplinkPort = null;
+      _bypassUplinkGateway = null;
+      _bypassUplinkResolvedAt = null;
+      return;
+    }
+    final now = DateTime.now();
+    final fresh =
+        gw == _bypassUplinkGateway &&
+        _bypassUplinkResolvedAt != null &&
+        now.difference(_bypassUplinkResolvedAt!) <
+            const Duration(seconds: 60);
+    if (fresh) return;
+    _bypassUplinkGateway = gw;
+    try {
+      final port = await _client.fetchBridgePortForGatewayIp(gw);
+      _bypassUplinkPort = (port != null && port.trim().isNotEmpty)
+          ? port.trim().toLowerCase()
+          : null;
+    } catch (_) {
+      _bypassUplinkPort = null;
+    }
+    _bypassUplinkResolvedAt = now;
+  }
 
   double get effectiveCpuPercent {
     final s = snapshot;
@@ -1580,6 +1633,9 @@ class RouterStore extends ChangeNotifier {
     wifiConfigs = const [];
     interfaces = const [];
     deviceStatuses = const {};
+    _bypassUplinkPort = null;
+    _bypassUplinkGateway = null;
+    _bypassUplinkResolvedAt = null;
     upnpRules = const [];
     upnpConfig = null;
     services = const [];
@@ -2019,6 +2075,8 @@ class RouterStore extends ChangeNotifier {
       interfaces = results[1]! as List<NetworkInterfaceDetail>;
       upnpRules = results[2]! as List<UpnpRule>;
       upnpConfig = results[3] as UpnpConfig?;
+      await _resolveBypassUplinkPort(interfaces);
+      if (_disposed || gen != _sessionGen) return;
     } catch (e) {
       if (_disposed || gen != _sessionGen) return;
       networkError = e.toString();
@@ -2056,6 +2114,8 @@ class RouterStore extends ChangeNotifier {
       deviceStatuses = devs;
       interfaces = ifaces;
       networkError = null;
+      await _resolveBypassUplinkPort(interfaces);
+      if (_disposed || gen != _sessionGen) return;
     } catch (e) {
       if (_disposed || gen != _sessionGen) return;
       networkError = e.toString();

@@ -7,6 +7,7 @@ import 'package:prism_ui/prism_ui.dart' as ui;
 import '../data/format_utils.dart';
 import '../data/models.dart';
 import '../data/router_store.dart';
+import '../data/uplink_detect.dart';
 import '../ui/app_icons.dart';
 import '../ui/dashboard_chrome.dart';
 
@@ -1144,15 +1145,46 @@ class _InterfacesPageState extends State<InterfacesPage>
               ),
             );
           }
+          final mode = store.uplinkMode;
+          final gw = store.primaryUplinkGateway;
+          final roleLabel = switch (mode) {
+            UplinkMode.dialup => '当前角色：拨号路由',
+            UplinkMode.bypass => '当前角色：旁路由',
+            UplinkMode.wanUplink => '当前角色：主路由',
+          };
           return ListView.separated(
             padding: EdgeInsets.fromLTRB(16, topPad + 10, 16, 40),
-            itemCount: items.length,
+            itemCount: items.length + 1,
             separatorBuilder: (_, _) => const SizedBox(height: 12),
             itemBuilder: (context, index) {
-              final iface = items[index];
+              if (index == 0) {
+                return Row(
+                  children: [
+                    StatusPill(
+                      label: roleLabel,
+                      tone: StatusTone.info,
+                      compact: true,
+                    ),
+                    if (mode == UplinkMode.bypass &&
+                        gw != null &&
+                        gw.isNotEmpty) ...[
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '经主路由 $gw 上联',
+                          style: ui.AppTextStyle.caption1
+                              .of(context)
+                              .copyWith(color: cs.onSurfaceVariant),
+                        ),
+                      ),
+                    ],
+                  ],
+                );
+              }
+              final iface = items[index - 1];
               final busy = _busyKey == iface.name;
               final isPrimaryUplink = store.isPrimaryUplink(iface);
-              final isDefaultRoute = iface.up && iface.hasDefaultRoute;
+              final showUplinkBadge = isPrimaryUplink && mode == UplinkMode.bypass;
               return DashboardCard(
                 padding: const EdgeInsets.all(18),
                 onPressed: () => _openEditor(iface),
@@ -1178,13 +1210,13 @@ class _InterfacesPageState extends State<InterfacesPage>
                                 label: iface.proto.toUpperCase(),
                                 tone: StatusTone.info,
                               ),
-                              if (isPrimaryUplink)
+                              if (showUplinkBadge)
                                 const StatusPill(
                                   label: '上行链路',
                                   tone: StatusTone.info,
                                   compact: true,
                                 ),
-                              if (isDefaultRoute)
+                              if (isPrimaryUplink)
                                 const StatusPill(
                                   label: '默认路由',
                                   tone: StatusTone.success,

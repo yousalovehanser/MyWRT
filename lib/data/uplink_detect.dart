@@ -25,85 +25,190 @@ bool rawMapHasDefaultRoute6(Map<String, dynamic> m) {
 bool rawMapHasDefaultRoute(Map<String, dynamic> m) =>
     rawMapHasDefaultRoute4(m) || rawMapHasDefaultRoute6(m);
 
-/// Maps logical interfaces that currently carry a default route (IPv4/IPv6)
-/// onto physical ports, mirroring Lusion's "上行链路" port marker.
+/// How the router currently reaches the internet, derived from routing facts
+/// instead of a hard-coded device name.
+enum UplinkMode {
+  /// Default route exits through a dial-up WAN (PPPoE/PPP/QMI/NCM/WWAN...).
+  dialup,
+
+  /// Default route exits through a regular WAN (DHCP/static) or no live route.
+  wanUplink,
+
+  /// Default route exits through LAN/br-lan (single-arm bypass router).
+  bypass,
+}
+
+const _dialupProtos = <String>{
+  'pppoe',
+  'ppp',
+  'pppoa',
+  'pptp',
+  'l2tp',
+  'qmi',
+  'ncm',
+  'mbim',
+  'wwan',
+  '3g',
+};
+
+bool _isLanUplinkDevice(String? dev, String? name) {
+  final l = (dev ?? '').trim().toLowerCase();
+  if (l == 'lan' || l.startsWith('br-lan')) return true;
+  final n = (name ?? '').trim().toLowerCase();
+  return n == 'lan';
+}
+
+bool _isDialupInterface(NetworkInterfaceDetail iface) {
+  final proto = iface.proto.trim().toLowerCase();
+  if (_dialupProtos.contains(proto)) return true;
+  final dev = (iface.l3Device ?? '').trim().toLowerCase();
+  final phys = (iface.device ?? '').trim().toLowerCase();
+  return dev.startsWith('pppoe') || phys.startsWith('pppoe');
+}
+
+/// Picks the primary default-route interface: IPv4 default route first, then
+/// the smallest route metric, so interface ordering from ubus cannot flip it.
+NetworkInterfaceDetail? primaryUplinkInterface(
+  List<NetworkInterfaceDetail> interfaces,
+) {
+  final links = interfaces.where((i) => i.isUplink).toList();
+  if (links.isEmpty) return null;
+  final v4 = links.where((i) => i.hasDefaultRoute4).toList();
+  final pool = v4.isNotEmpty ? v4 : links;
+  pool.sort((a, b) {
+    final ma = a.metric ?? 1 << 30;
+    final mb = b.metric ?? 1 << 30;
+    final c = ma.compareTo(mb);
+    if (c != 0) return c;
+    return a.name.compareTo(b.name);
+  });
+  return pool.first;
+}
+
+/// Whether the router behaves as a dial-up gateway, regular WAN gateway or a
+/// single-arm bypass router (LAN uplink -> main router).
+UplinkMode detectUplinkMode(List<NetworkInterfaceDetail> interfaces) {
+  final primary = primaryUplinkInterface(interfaces);
+  if (primary == null) return UplinkMode.wanUplink;
+  if (_isLanUplinkDevice(primary.l3Device ?? primary.device, primary.name)) {
+    return UplinkMode.bypass;
+  }
+  if (_isDialupInterface(primary)) return UplinkMode.dialup;
+  return UplinkMode.wanUplink;
+}
+
+/// Parses `/proc/net/arp` and returns the uppercase MAC for [ip], or null.
+String? gatewayMacFromArp(String arpTable, String ip) {
+  final target = ip.trim();
+  if (target.isEmpty) return null;
+  final macRe = RegExp(r'^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$');
+  for (final line in arpTable.split('\n')) {
+    final trimmed = line.trim();
+    if (trimmed.isEmpty || trimmed.toLowerCase().startsWith('ip address')) {
+      continue;
+    }
+    final parts = trimmed.split(RegExp(r'\s+'));
+    if (parts.length < 4 || parts[0] != target) continue;
+    final mac = parts[3].toUpperCase();
+    if (!macRe.hasMatch(mac) || mac == '00:00:00:00:00:00') continue;
+    return mac;
+  }
+  return null;
+}
+
+/// Maps the primary logical uplink onto physical ports, mirroring Lusion's
+/// "上行链路" port marker.
 ///
-/// For bridge interfaces (`br-lan` etc.) only bridge members with an active
-/// carrier are marked; for PPPoE the parent physical device (`pon`/`eth*`) is
-/// marked as well.
+/// Only the primary default-route interface is considered (lowest metric), and
+/// on a bypass router the physical bridge port is pinned to [bypassPort] (the
+/// gateway MAC's FDB port) instead of marking every active LAN member.
 Set<String> computeUplinkPortNames({
   required List<NetworkInterfaceDetail> interfaces,
   required Map<String, NetworkDeviceStatus> devices,
+  String? bypassPort,
 }) {
   final result = <String>{};
+  final primary = primaryUplinkInterface(interfaces);
+  if (primary == null) return result;
+  final mode = detectUplinkMode(interfaces);
+  final exactBypassPort = (bypassPort ?? '').trim().toLowerCase();
+  if (mode == UplinkMode.bypass && exactBypassPort.isNotEmpty) {
+    result.add(exactBypassPort);
+    return result;
+  }
   final physPattern = RegExp(r'^(lan\d+|wan\d*|eth\d+|pon\d*|sfp\d+|usb\d*)$');
-  for (final iface in interfaces) {
-    if (!iface.isUplink) continue;
-    final devNames = <String>{
-      if ((iface.l3Device ?? '').trim().isNotEmpty) iface.l3Device!.trim(),
-      if ((iface.device ?? '').trim().isNotEmpty) iface.device!.trim(),
-    };
-    for (final dev in devNames) {
-      final key = dev.toLowerCase();
-      final st = devices[dev] ?? devices[key];
-      if (st != null && st.bridgeMembers.isNotEmpty) {
-        final active = st.bridgeMembers.where((member) {
-          final ms = devices[member] ?? devices[member.toLowerCase()];
-          if (ms == null) return false;
-          return ms.up && ms.carrier;
-        }).toList();
+  final devNames = <String>{
+    if ((primary.l3Device ?? '').trim().isNotEmpty) primary.l3Device!.trim(),
+    if ((primary.device ?? '').trim().isNotEmpty) primary.device!.trim(),
+  };
+  for (final dev in devNames) {
+    final key = dev.toLowerCase();
+    final st = devices[dev] ?? devices[key];
+    if (st != null && st.bridgeMembers.isNotEmpty) {
+      final active = st.bridgeMembers.where((member) {
+        final ms = devices[member] ?? devices[member.toLowerCase()];
+        if (ms == null) return false;
+        return ms.up && ms.carrier;
+      }).toList();
+      if (mode == UplinkMode.bypass) {
+        // Without gateway MAC resolution, only a single active member is
+        // unambiguous; never label every plugged-in LAN port as the uplink.
+        if (active.length == 1) result.add(active.first.toLowerCase());
+      } else {
         final chosen = active.isNotEmpty ? active : st.bridgeMembers;
         for (final m in chosen) {
           result.add(m.toLowerCase());
         }
-        continue;
       }
-      if (physPattern.hasMatch(key)) {
-        result.add(key);
-      }
+      continue;
+    }
+    if (physPattern.hasMatch(key)) {
+      result.add(key);
     }
   }
   return result;
 }
 
-/// Returns the display names of logical uplinks feeding [portName].
+/// Returns the display names of the primary logical uplink feeding [portName].
 List<String> uplinkLabelsForPort({
   required String portName,
   required List<NetworkInterfaceDetail> interfaces,
   required Map<String, NetworkDeviceStatus> devices,
+  String? bypassPort,
 }) {
+  final primary = primaryUplinkInterface(interfaces);
+  if (primary == null) return const [];
   final target = portName.toLowerCase();
-  final labels = <String>[];
-  for (final iface in interfaces) {
-    if (!iface.isUplink) continue;
-    final devNames = <String>{
-      if ((iface.l3Device ?? '').trim().isNotEmpty) iface.l3Device!.trim(),
-      if ((iface.device ?? '').trim().isNotEmpty) iface.device!.trim(),
-    };
-    var matches = false;
-    for (final dev in devNames) {
-      final key = dev.toLowerCase();
-      if (key == target) {
+  final mode = detectUplinkMode(interfaces);
+  final exactBypassPort = (bypassPort ?? '').trim().toLowerCase();
+  if (mode == UplinkMode.bypass && exactBypassPort.isNotEmpty) {
+    return exactBypassPort == target ? [primary.name.toUpperCase()] : const [];
+  }
+  final devNames = <String>{
+    if ((primary.l3Device ?? '').trim().isNotEmpty) primary.l3Device!.trim(),
+    if ((primary.device ?? '').trim().isNotEmpty) primary.device!.trim(),
+  };
+  var matches = false;
+  for (final dev in devNames) {
+    final key = dev.toLowerCase();
+    if (key == target) {
+      matches = true;
+      break;
+    }
+    final st = devices[dev] ?? devices[key];
+    if (st != null) {
+      final active = st.bridgeMembers.where((member) {
+        final ms = devices[member] ?? devices[member.toLowerCase()];
+        return ms != null && ms.up && ms.carrier;
+      }).toList();
+      final chosen = mode == UplinkMode.bypass
+          ? (active.length == 1 ? active : const <String>[])
+          : (active.isNotEmpty ? active : st.bridgeMembers);
+      if (chosen.any((m) => m.toLowerCase() == target)) {
         matches = true;
         break;
       }
-      final st = devices[dev] ?? devices[key];
-      if (st != null) {
-        final active = st.bridgeMembers.where((member) {
-          final ms = devices[member] ?? devices[member.toLowerCase()];
-          return ms != null && ms.up && ms.carrier;
-        }).toList();
-        final chosen = active.isNotEmpty ? active : st.bridgeMembers;
-        if (chosen.any((m) => m.toLowerCase() == target)) {
-          matches = true;
-          break;
-        }
-      }
-    }
-    if (matches) {
-      final label = iface.name.toUpperCase();
-      if (!labels.contains(label)) labels.add(label);
     }
   }
-  return labels;
+  return matches ? [primary.name.toUpperCase()] : const [];
 }

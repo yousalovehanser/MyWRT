@@ -1041,6 +1041,32 @@ class UbusClient {
     }
   }
 
+  /// Resolves which physical bridge port on a bypass router leads to
+  /// [gatewayIp]: gateway IP -> ARP MAC -> Lusion clients `ports` map.
+  Future<String?> fetchBridgePortForGatewayIp(String gatewayIp) async {
+    final gw = gatewayIp.trim();
+    if (gw.isEmpty) return null;
+    try {
+      final res = await call('file', 'read', {'path': '/proc/net/arp'});
+      final mac = gatewayMacFromArp(asRawStr(res['data']) ?? '', gw);
+      if (mac == null) return null;
+      final raw = await _execLusionHelper('/usr/libexec/lusion-clients');
+      if (raw.isEmpty) return null;
+      final meta = parseLusionClients(raw);
+      if (meta == null) return null;
+      final direct = meta.ports[mac];
+      if (direct != null && direct.trim().isNotEmpty) return direct.trim();
+      for (final entry in meta.ports.entries) {
+        if (entry.key.toUpperCase() == mac && entry.value.trim().isNotEmpty) {
+          return entry.value.trim();
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Reads the WAN gateway RTT via Lusion's helper, reusing a recent result
   /// because the helper runs two ping packets synchronously.
   Future<double?> _probeLusionLatency(String gateway, {bool force = false}) async {
@@ -1147,6 +1173,7 @@ class UbusClient {
     String usbRaw = '';
     String lusionClientsRaw = '';
     String lusionDeviceNamesRaw = '';
+    String arpRaw = '';
 
     await Future.wait<void>([
       call('system', 'board').then((v) => board = v).catchError((_) => const <String, dynamic>{}),
@@ -1168,6 +1195,7 @@ class UbusClient {
         _execLusionHelper('/usr/libexec/lusion-usb').then((v) => usbRaw = v),
         _execLusionHelper('/usr/libexec/lusion-clients').then((v) => lusionClientsRaw = v),
         _execLusionHelper('/usr/libexec/lusion-device-names').then((v) => lusionDeviceNamesRaw = v),
+        _readRouterText('/proc/net/arp').then((v) => arpRaw = v),
       ],
     ]);
 
@@ -1295,7 +1323,13 @@ class UbusClient {
       final role = w['role'] == 'wan' ? 0 : 1;
       return up * 100 + has4 * 20 + has6 * 5 + role;
     }
-    wans.sort((a, b) => wanPriority(a).compareTo(wanPriority(b)));
+    wans.sort((a, b) {
+      final p = wanPriority(a).compareTo(wanPriority(b));
+      if (p != 0) return p;
+      return (asInt(a['metric']) ?? 1 << 30).compareTo(
+        asInt(b['metric']) ?? 1 << 30,
+      );
+    });
     for (final w in wans) {
       w.remove('_has_route4');
       w.remove('_has_route6');
@@ -1378,12 +1412,17 @@ class UbusClient {
     }
 
     // ---- Lusion-enriched data ----
-    // Physical ports that currently carry the default route (uplink). This
-    // mirrors Lusion's "上行链路" marker: bridge uplinks resolve to active
-    // bridge members, PPPoE resolves to its parent physical port.
+    // Physical ports that currently carry the primary default route. On a
+    // bypass router only the port learned from the gateway MAC is marked so
+    // other active LAN members are not mislabeled as uplinks.
     final uplinkPorts = <String>{};
     final physPortPattern = RegExp(r'^(lan\d+|wan\d*|eth\d+|pon\d*|sfp\d+)$');
-    void markUplinkPhysical(String rawDev) {
+    void markUplinkPhysical(String rawDev, {String? exactPort}) {
+      final exact = (exactPort ?? '').trim().toLowerCase();
+      if (exact.isNotEmpty) {
+        uplinkPorts.add(exact);
+        return;
+      }
       final dev = rawDev.trim();
       if (dev.isEmpty) return;
       final key = dev.toLowerCase();
@@ -1404,24 +1443,45 @@ class UbusClient {
               : asBool(ms['up']);
           return asBool(ms['up']) && carrier;
         }).toList();
-        for (final m in (active.isNotEmpty ? active : members)) {
-          uplinkPorts.add(m.toLowerCase());
+        if (primaryWan['role'] == 'lan') {
+          if (active.length == 1) uplinkPorts.add(active.first.toLowerCase());
+        } else {
+          for (final m in (active.isNotEmpty ? active : members)) {
+            uplinkPorts.add(m.toLowerCase());
+          }
         }
         return;
       }
       if (physPortPattern.hasMatch(key)) uplinkPorts.add(key);
     }
-    for (final w in wans) {
-      if (w['up'] != true || w['is_default_route'] != true) continue;
-      for (final key in const ['device', 'phys_device']) {
-        markUplinkPhysical((w[key] ?? '').toString());
+    if (primaryWan['up'] == true &&
+        primaryWan['is_default_route'] == true) {
+      String? gatewayPort;
+      if (primaryWan['role'] == 'lan') {
+        final gw = (asStr(primaryWan['gateway']) ?? '').trim();
+        if (gw.isNotEmpty) {
+          final mac = gatewayMacFromArp(arpRaw, gw);
+          if (mac != null) {
+            final meta = parseLusionClients(lusionClientsRaw);
+            gatewayPort = meta?.ports[mac];
+            if (gatewayPort == null || gatewayPort.trim().isEmpty) {
+              for (final entry in (meta?.ports ?? const <String, String>{})
+                  .entries) {
+                if (entry.key.toUpperCase() == mac) {
+                  gatewayPort = entry.value;
+                  break;
+                }
+              }
+            }
+          }
+        }
       }
-    }
-    for (final rawIface in asList(ifaceDump['interface'])) {
-      final m = asMap(rawIface);
-      if (!asBool(m['up']) || !rawMapHasDefaultRoute(m)) continue;
-      for (final key in const ['l3_device', 'device']) {
-        markUplinkPhysical((asStr(m[key]) ?? '').toString());
+      for (final key in const ['device', 'phys_device']) {
+        final rawDev = (primaryWan[key] ?? '').toString();
+        markUplinkPhysical(
+          rawDev,
+          exactPort: key == 'device' ? gatewayPort : null,
+        );
       }
     }
 

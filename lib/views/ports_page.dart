@@ -9,6 +9,7 @@ import 'package:prism_ui/prism_ui.dart' as ui;
 import '../data/format_utils.dart';
 import '../data/models.dart';
 import '../data/router_store.dart';
+import '../data/uplink_detect.dart';
 import '../ui/app_icons.dart';
 import '../ui/dashboard_chrome.dart';
 import 'network_view.dart';
@@ -643,6 +644,11 @@ class _PortsPageState extends State<PortsPage> with WidgetsBindingObserver {
                       uplinkLabel: uplinkNames.isEmpty
                           ? null
                           : uplinkNames.join(' / '),
+                      uplinkDetail: isUplinkPort
+                          ? (store.uplinkMode == UplinkMode.bypass
+                                ? '上行链路 · 连主路由'
+                                : '上行链路 · WAN 出口')
+                          : null,
                       hasBoundInterface: _hasBoundInterface(port, ifaces, devs),
                       directClients: directClients,
                       selected: _selectedPortKey == key,
@@ -987,6 +993,7 @@ class _EthernetPortDetailCard extends StatelessWidget {
     required this.bindingLabel,
     this.isUplink = false,
     this.uplinkLabel,
+    this.uplinkDetail,
     required this.hasBoundInterface,
     required this.directClients,
     required this.selected,
@@ -1001,6 +1008,7 @@ class _EthernetPortDetailCard extends StatelessWidget {
   final String bindingLabel;
   final bool isUplink;
   final String? uplinkLabel;
+  final String? uplinkDetail;
   final bool hasBoundInterface;
   final List<ClientInfo> directClients;
   final bool selected;
@@ -1210,9 +1218,13 @@ class _EthernetPortDetailCard extends StatelessWidget {
                             const ui.Divider(height: 1),
                             KeyValueRow(
                               label: '链路角色',
-                              value: uplinkLabel != null
-                                  ? '上行链路 · 默认路由（$uplinkLabel）'
-                                  : '上行链路 · 默认路由',
+                              value: uplinkDetail != null
+                                  ? (uplinkLabel != null
+                                        ? '$uplinkDetail（$uplinkLabel）'
+                                        : uplinkDetail)
+                                  : (uplinkLabel != null
+                                        ? '上行链路 · 默认路由（$uplinkLabel）'
+                                        : '上行链路 · 默认路由'),
                             ),
                           ],
                           if (stats != null) ...[
