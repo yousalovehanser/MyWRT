@@ -1027,6 +1027,15 @@ class _EthernetPortDetailCard extends StatelessWidget {
     final mac = deviceStatus?.macAddr;
     final mtu = deviceStatus?.mtu;
     final showStats = stats != null && (port.up || stats.totalBytes > 0);
+    final detail = uplinkDetail;
+    final label = uplinkLabel;
+    final uplinkRoleText = detail != null
+        ? (label != null
+              ? '$detail（$label）'
+              : detail)
+        : (label != null
+              ? '上行链路 · 默认路由（$label）'
+              : '上行链路 · 默认路由');
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
@@ -1218,13 +1227,7 @@ class _EthernetPortDetailCard extends StatelessWidget {
                             const ui.Divider(height: 1),
                             KeyValueRow(
                               label: '链路角色',
-                              value: uplinkDetail != null
-                                  ? (uplinkLabel != null
-                                        ? '$uplinkDetail（$uplinkLabel）'
-                                        : uplinkDetail)
-                                  : (uplinkLabel != null
-                                        ? '上行链路 · 默认路由（$uplinkLabel）'
-                                        : '上行链路 · 默认路由'),
+                              value: uplinkRoleText,
                             ),
                           ],
                           if (stats != null) ...[
