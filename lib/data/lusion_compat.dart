@@ -150,3 +150,57 @@ LusionClientsMeta? parseLusionClients(String stdout) {
     hasOnlineSet: hasOnlineSet,
   );
 }
+/// Flowtable summary read from `/proc/net/nf_flowtable_summary` on
+/// ZTE NPU / Lusion-capable firmware. `hw` is the number of hardware-offloaded
+/// flows, `sw` the software-only flows and `connections` the total entries.
+class LusionFlowtableSummary {
+  final int? connections;
+  final int? hw;
+  final int? sw;
+
+  const LusionFlowtableSummary({this.connections, this.hw, this.sw});
+
+  bool get npuActive => (hw ?? 0) > 0;
+}
+
+/// Parses Lusion's flowtable summary line, e.g.
+/// `version=1 ... connections=152 hw=152 sw=0`. Returns `null` when no `hw=`
+/// field is present (older kernels / unsupported hardware).
+LusionFlowtableSummary? parseLusionFlowtableSummary(String text) {
+  final raw = text.trim();
+  if (raw.isEmpty) return null;
+  final hwMatch = RegExp(r'(?:^|\s)hw=(\d+)').firstMatch(raw);
+  if (hwMatch == null) return null;
+  int? readInt(String key) {
+    final m = RegExp('(?:^|\\s)$key=(\\d+)').firstMatch(raw);
+    return m == null ? null : int.tryParse(m.group(1)!);
+  }
+
+  return LusionFlowtableSummary(
+    connections: readInt('connections'),
+    hw: int.tryParse(hwMatch.group(1)!),
+    sw: readInt('sw'),
+  );
+}
+
+/// Parses NSS load from QWRT's
+/// `/sys/kernel/debug/qca-nss-drv/stats/cpu_load_ubi` (`Min Avg Max` rows).
+/// Prefers the Avg column (same as QWRT `/sbin/usage`), returns 0-100 or null.
+double? parseLusionNssLoad(String text) {
+  for (final rawLine in text.split('\n')) {
+    final line = rawLine.replaceAll('\r', '');
+    if (!line.contains('%')) continue;
+    final cols = RegExp(r'[0-9]+(?:\.[0-9]+)?\s*%')
+        .allMatches(line)
+        .toList();
+    if (cols.isEmpty) continue;
+    final chosen = cols.length > 1 ? cols[1] : cols[0];
+    final value = double.tryParse(
+      chosen.group(0)!.replaceAll('%', '').trim(),
+    );
+    if (value != null && value.isFinite && value >= 0 && value <= 100) {
+      return value;
+    }
+  }
+  return null;
+}

@@ -399,21 +399,59 @@ class FeatureItem {
       );
 }
 
+/// Hardware acceleration telemetry exposed by Lusion/ZWRT/QWRT firmware:
+/// ZTE NPU flowtable summary plus Qualcomm NSS coprocessor load.
+class HardwareAccelInfo {
+  /// Hardware-offloaded flow count; null when this platform has no NPU data.
+  final int? flowHw;
+
+  /// Total flowtable connections (`connections=`).
+  final int? flowConnections;
+
+  /// Software-only flow count (`sw=`).
+  final int? flowSw;
+
+  /// Qualcomm NSS coprocessor CPU load percentage (0-100).
+  final double? nssLoad;
+
+  const HardwareAccelInfo({
+    this.flowHw,
+    this.flowConnections,
+    this.flowSw,
+    this.nssLoad,
+  });
+
+  bool get npuAvailable => flowHw != null;
+  bool get npuActive => (flowHw ?? 0) > 0;
+  bool get nssAvailable => nssLoad != null;
+
+  factory HardwareAccelInfo.fromJson(Map<String, dynamic> json) =>
+      HardwareAccelInfo(
+        flowHw: asInt(json['flow_hw']),
+        flowConnections: asInt(json['flow_connections']),
+        flowSw: asInt(json['flow_sw']),
+        nssLoad: asDouble(json['nss_load']),
+      );
+}
+
 class RouterFeatures {
   final FeatureItem offload;
   final FeatureItem congestion;
   final FeatureItem fullcone;
+  final HardwareAccelInfo accel;
 
   const RouterFeatures({
     required this.offload,
     required this.congestion,
     required this.fullcone,
+    this.accel = const HardwareAccelInfo(),
   });
 
   factory RouterFeatures.fromJson(Map<String, dynamic> json) => RouterFeatures(
     offload: FeatureItem.fromJson(asMap(json['offload']), '未开启加速'),
     congestion: FeatureItem.fromJson(asMap(json['congestion']), 'CUBIC'),
     fullcone: FeatureItem.fromJson(asMap(json['fullcone']), 'FullCone NAT'),
+    accel: HardwareAccelInfo.fromJson(asMap(json['accel'])),
   );
 }
 

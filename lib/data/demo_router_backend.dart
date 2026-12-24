@@ -2731,6 +2731,12 @@ start_service() { config_foreach setup_cron schedule; }
         },
         'congestion': {'enabled': true, 'label': 'BBR', 'algo': 'bbr'},
         'fullcone': {'enabled': true, 'label': 'FullCone NAT'},
+        'accel': {
+          'flow_hw': hwOffload ? 42 + (_tick % 5) : 0,
+          'flow_connections': 48 + (_tick % 6),
+          'flow_sw': hwOffload ? 1 : 6,
+          'nss_load': 12.0 + (_tick % 7),
+        },
       },
       'connections': {'count': totalConns + _rng.nextInt(15), 'max': 65536},
       'radios': radios,

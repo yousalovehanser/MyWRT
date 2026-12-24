@@ -47,4 +47,27 @@ void main() {
     expect(parseLusionClients('not-json'), isNull);
     expect(parseLusionClients(''), isNull);
   });
+
+  test('parses flowtable summary and detects active NPU offload', () {
+    final summary = parseLusionFlowtableSummary(
+      'version=1 source=flowtable sample=104023 interval_ms=3000 '
+      'status=ok connections=152 hw=152 sw=0\n',
+    );
+    expect(summary, isNotNull);
+    expect(summary!.connections, 152);
+    expect(summary.hw, 152);
+    expect(summary.sw, 0);
+    expect(summary.npuActive, isTrue);
+    expect(parseLusionFlowtableSummary('status=ok connections=1'), isNull);
+    expect(parseLusionFlowtableSummary(''), isNull);
+  });
+
+  test('parses NSS load preferring the Avg column', () {
+    const sample = 'CPU 0 Min Avg Max\n'
+        'load 4% 18.5% 32%\n';
+    expect(parseLusionNssLoad(sample), closeTo(18.5, 0.001));
+    expect(parseLusionNssLoad('7%'), closeTo(7, 0.001));
+    expect(parseLusionNssLoad('no percentages here'), isNull);
+    expect(parseLusionNssLoad('101%'), isNull);
+  });
 }

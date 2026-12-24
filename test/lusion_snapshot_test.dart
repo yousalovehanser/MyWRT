@@ -167,6 +167,16 @@ void main() {
           return jsonEncode(ok({'code': 0, 'stdout': ''}));
         }
         if (obj == 'file' && method == 'read') {
+          final path = args['path'] as String? ?? '';
+          if (path == '/proc/net/nf_flowtable_summary') {
+            return jsonEncode(ok({
+              'data': 'version=1 source=flowtable interval_ms=3000 '
+                  'status=ok connections=152 hw=152 sw=0\n',
+            }));
+          }
+          if (path == '/sys/kernel/debug/qca-nss-drv/stats/cpu_load_ubi') {
+            return jsonEncode(ok({'data': 'load 4% 18% 32%\n'}));
+          }
           return jsonEncode(ok({'data': ''}));
         }
         if (obj == 'uci' && method == 'get') {
@@ -208,6 +218,12 @@ void main() {
       (c) => c.mac == 'aa:bb:cc:dd:ee:04',
     );
     expect(nas.online, isTrue);
+    expect(snap.features.accel.npuAvailable, isTrue);
+    expect(snap.features.accel.npuActive, isTrue);
+    expect(snap.features.accel.flowHw, 152);
+    expect(snap.features.accel.flowConnections, 152);
+    expect(snap.features.accel.flowSw, 0);
+    expect(snap.features.accel.nssLoad, closeTo(18, 0.001));
     expect(snap.accounting.source, 'lusion-client-traffic');
     expect(snap.accounting.rates['aa:bb:cc:dd:ee:04']?.rx, closeTo(2048, 0.1));
 

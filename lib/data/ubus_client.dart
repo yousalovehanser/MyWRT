@@ -1174,6 +1174,8 @@ class UbusClient {
     String lusionClientsRaw = '';
     String lusionDeviceNamesRaw = '';
     String arpRaw = '';
+    String flowtableRaw = '';
+    String nssLoadRaw = '';
 
     await Future.wait<void>([
       call('system', 'board').then((v) => board = v).catchError((_) => const <String, dynamic>{}),
@@ -1197,6 +1199,11 @@ class UbusClient {
         _execLusionHelper('/usr/libexec/lusion-device-names').then((v) => lusionDeviceNamesRaw = v),
         _readRouterText('/proc/net/arp').then((v) => arpRaw = v),
       ],
+      // Hardware acceleration telemetry is also read outside Lusion mode:
+      // both files are cheap procfs/debugfs reads and simply return '' when
+      // unsupported or ACL-blocked.
+      _readRouterText('/proc/net/nf_flowtable_summary').then((v) => flowtableRaw = v),
+      _readRouterText('/sys/kernel/debug/qca-nss-drv/stats/cpu_load_ubi').then((v) => nssLoadRaw = v),
     ]);
 
     final releaseMap = asMap(board['release']);
@@ -1835,6 +1842,18 @@ class UbusClient {
     final flowHw = (asStr(defaults['flow_offloading_hw']) ?? '0') == '1';
     final fullconeOn = (asStr(defaults['fullcone']) ?? '0') == '1';
     final tcpCca = (asStr(defaults['tcpcca']) ?? 'cubic').toUpperCase();
+    final flowtable = parseLusionFlowtableSummary(flowtableRaw);
+    final nssLoad = parseLusionNssLoad(nssLoadRaw);
+    final isX86 = RegExp(r'x86|amd64|i[3-6]86', caseSensitive: false)
+        .hasMatch('$model $releaseDesc');
+    final flowHwCount = isX86 ? null : flowtable?.hw;
+    final accel = <String, dynamic>{
+      if (flowHwCount != null) 'flow_hw': flowHwCount,
+      if (flowtable?.connections != null)
+        'flow_connections': flowtable?.connections,
+      if (flowtable?.sw != null) 'flow_sw': flowtable?.sw,
+      if (nssLoad != null) 'nss_load': nssLoad,
+    };
     final features = <String, dynamic>{
       'offload': flowHw
           ? {'enabled': true, 'label': '硬件流量卸载', 'mode': 'hw', 'hw_flows': true}
@@ -1850,6 +1869,7 @@ class UbusClient {
         'enabled': fullconeOn,
         'label': 'FullCone NAT',
       },
+      'accel': accel,
     };
 
     // Storage from system.info root (bytes -> frsize=1024 blocks).

@@ -581,6 +581,14 @@ class _DashboardViewState extends State<DashboardView> {
   Widget _buildPortsCard(BuildContext context, SnapshotResponse snap) {
     final allPorts = [...snap.ports, ...snap.usbPorts];
     final cong = FormatUtils.describeCongestion(snap.features.congestion);
+    final accel = snap.features.accel;
+    final offload = snap.features.offload;
+    final offloadValue = offload.enabled
+        ? offload.label
+        : (accel.npuActive ? '硬件卸载中' : '未开启');
+    final offloadTone = (offload.mode == 'hw' || accel.npuActive)
+        ? StatusTone.success
+        : (offload.enabled ? StatusTone.info : StatusTone.muted);
     return ui.OpenContainer<void>(
       transition: ui.OpenContainerTransition.zoom,
       closedShape: ui.AppShape.all(DashboardCorner.card),
@@ -641,6 +649,45 @@ class _DashboardViewState extends State<DashboardView> {
                 },
               ),
             ],
+            const SizedBox(height: 8),
+            Row(
+              spacing: 8,
+              children: [
+                if (accel.npuAvailable)
+                  Expanded(
+                    child: _AccelMiniTile(
+                      label: 'NPU 硬件加速',
+                      value: accel.npuActive ? '开' : '关',
+                      detail:
+                          '${accel.flowHw ?? 0} / ${accel.flowConnections ?? 0} 条',
+                      tone: accel.npuActive
+                          ? StatusTone.success
+                          : StatusTone.muted,
+                    ),
+                  ),
+                if (accel.nssAvailable)
+                  Expanded(
+                    child: _AccelMiniTile(
+                      label: 'NSS 负载',
+                      value: '${accel.nssLoad!.round()}%',
+                      detail: '协处理器',
+                      tone: accel.nssLoad! > 0
+                          ? StatusTone.info
+                          : StatusTone.muted,
+                    ),
+                  ),
+                Expanded(
+                  child: _AccelMiniTile(
+                    label: '硬件加速',
+                    value: offloadValue,
+                    detail: accel.flowConnections != null
+                        ? '流表 ${accel.flowConnections} 条'
+                        : null,
+                    tone: offloadTone,
+                  ),
+                ),
+              ],
+            ),
             TweenAnimationBuilder<double>(
               tween: Tween(end: _accelerationExpanded ? 1.0 : 0.0),
               duration: const Duration(milliseconds: 240),
@@ -660,19 +707,6 @@ class _DashboardViewState extends State<DashboardView> {
                 child: Row(
                   spacing: 8,
                   children: [
-                    Expanded(
-                      child: _AccelMiniTile(
-                        label: '流量加速',
-                        value: snap.features.offload.enabled
-                            ? snap.features.offload.label
-                            : '未开启',
-                        tone: snap.features.offload.enabled
-                            ? (snap.features.offload.mode == 'hw'
-                                  ? StatusTone.success
-                                  : StatusTone.info)
-                            : StatusTone.muted,
-                      ),
-                    ),
                     Expanded(
                       child: _AccelMiniTile(
                         label: '拥塞控制',
@@ -1910,17 +1944,20 @@ class _AccelMiniTile extends StatelessWidget {
     required this.label,
     required this.value,
     required this.tone,
+    this.detail,
   });
 
   final String label;
   final String value;
   final StatusTone tone;
+  final String? detail;
 
   @override
   Widget build(BuildContext context) {
     final cs = context.colorScheme;
     final muted = tone == StatusTone.muted;
     final palette = statusPalette(context, tone);
+    final detailText = detail?.trim() ?? '';
     return DashboardBlock(
       radius: 14,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -1947,6 +1984,15 @@ class _AccelMiniTile extends StatelessWidget {
                 .of(context, emphasized: true)
                 .copyWith(color: muted ? cs.onSurface : palette.dot),
           ),
+          if (detailText.isNotEmpty)
+            Text(
+              detailText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: ui.AppTextStyle.caption2
+                  .of(context)
+                  .copyWith(color: cs.onSurfaceVariant),
+            ),
         ],
       ),
     );
